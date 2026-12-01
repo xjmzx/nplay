@@ -15,6 +15,10 @@ interface SectionProps {
   // triggers this callback. Used by collapsible panels — replaces
   // the per-panel chevron toggles.
   onTitleClick?: () => void;
+  // A collapsible panel that can't collapse just now (it's the only one
+  // open). The header keeps its bar, so it doesn't change height, but loses
+  // the pointer and chevron.
+  titleLocked?: boolean;
   // When true, the children wrapper becomes a flex column that fills
   // the section's remaining height (and gives child elastic-y kids
   // somewhere to grow into). Used by Library so its file list can
@@ -37,11 +41,13 @@ export function Section({
   children,
   className,
   onClick,
-  onTitleClick,
+  onTitleClick: onTitleClickProp,
+  titleLocked,
   elastic,
   iconOnly,
   actions,
 }: SectionProps) {
+  const onTitleClick = titleLocked ? undefined : onTitleClickProp;
   const titleText = typeof title === "string" ? title : undefined;
   return (
     <section
@@ -68,9 +74,9 @@ export function Section({
         }
         className={cn(
           "flex items-center gap-2 text-accent font-semibold",
-          onTitleClick &&
-            "-mx-2 px-2 py-1 rounded-md cursor-pointer select-none " +
-              "bg-fg/5 shadow-inner transition-colors hover:bg-fg/10",
+          (onTitleClick || titleLocked) &&
+            "-mx-2 px-2 py-1 rounded-md select-none bg-fg/5 shadow-inner",
+          onTitleClick && "cursor-pointer transition-colors hover:bg-fg/10",
         )}
       >
         {icon}

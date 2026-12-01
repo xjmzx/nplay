@@ -32,7 +32,7 @@ loopback server (needs `gstreamer1.0-libav`). `make dev` / `make install`.
 ## Suite integration
 - **Reads** the shared `feed.v1` channel in its **Current** view (release-feed
   notes from `ndisc`).
-- Shares the suite's palette, collapse-flanks layout, and leaf/foliage
+- Shares the suite's palette and leaf/foliage
   vocabulary. A near-term goal is adopting `ndisc`'s **tree-dots + track/disc
   count** styling and surfacing a release's **published-to-Nostr** status here.
 - Playback complements `ndisc` (catalogue) and `ntree`/`nsmpl` (sampling) over
@@ -45,7 +45,7 @@ could be added later, but signing would need a key path first.)
 
 ## Styling notes
 Follows the shared language. Squared UI, unified Now-Playing/video stage,
-collapse-flanks columns. The spectrum visualizer uses the accent palette.
+with panels opened and closed from header buttons. The spectrum visualizer uses the accent palette.
 
 ## Backlog & direction
 - Adopt tree-dots + track/disc-count styling (suite integration goal).

@@ -5,6 +5,37 @@ siblings (ndisc / ndisc.view / glmps), nplay is a local player and **not** a
 participant in the ndisc Nostr wire contract, so it tracks a single axis: this
 app's own semver, below.
 
+## 0.4.0 — 2026-12-02
+
+### Added — panel buttons in the header
+
+Home, Collection, Playlist and Now playing each have a button in the header,
+lit while the panel is open. From the table or feed view, a button goes back to
+the panels with that one open. Clicking a panel's own header still closes it.
+Closed panels now take no width, so the side strips are gone. The last open
+panel can't be closed.
+
+Closing Now playing hides it instead of removing it, so a playing mp4 keeps its
+video player. Closing Home keeps its scroll position.
+
+The search field is shorter. In narrower windows, the panel buttons, search and
+transport move to a second row.
+
+### Changed — Home shows every year
+
+Home now covers the whole library, not just five release years. Covers load as
+you scroll. Order is newest year first, then artist and album, with "No year"
+last.
+
+Years follow on from each other instead of each starting a new row. Each starts
+with its year, its number of releases, and a faint line that ends at its last
+cover on that row. ndisc's cover grids use the same year labels.
+
+### Changed — Home covers have no captions
+
+All three sizes show only artwork. Hover over a cover to see its album, artist
+and label. Albums without artwork show their title on the tile.
+
 ## 0.3.8 — 2026-11-25
 
 ### Added — Home cover sizes

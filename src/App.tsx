@@ -29,7 +29,6 @@ import {
 } from "lucide-react";
 import { cn } from "./lib/cn";
 import { Section } from "./components/Section";
-import { CollapsedStrip } from "./components/CollapsedStrip";
 import { CurrentView } from "./components/CurrentView";
 import { LibraryTree, recentSince, type SortKey } from "./components/LibraryTree";
 import { HomeGrid } from "./components/HomeGrid";
@@ -997,7 +996,7 @@ export default function App() {
   // idles rather than sitting dead. Paused holds the last frame.
   const spectrumMode: SpectrumMode = !current
     ? "idle"
-    : !isPlaying
+    : !isPlaying || npCollapsed
       ? "hold"
       : currentIsPlayableVideo
         ? "idle"
@@ -1018,15 +1017,45 @@ export default function App() {
         : "bg-surface text-muted hover:text-fg/80 hover:bg-accent/10",
     );
 
-  // Collapse-flanks: each column is its content width or a 2.5rem sliver.
-  // Collection + Playlist share the same 1fr default so they're equal width;
-  // both grow equally when a neighbour collapses.
-  const mainCols = [
-    homeCollapsed ? "2.5rem" : "minmax(0, 1.15fr)",
-    colCollapsed ? "2.5rem" : "minmax(0, 1fr)",
-    plCollapsed ? "2.5rem" : "minmax(0, 1fr)",
-    npCollapsed ? "2.5rem" : "minmax(300px, 0.78fr)",
-  ].join(" ");
+  // The four panels, opened and closed from the header's buttons (and closed
+  // from their own header bars). A closed panel takes no width: the header
+  // buttons are the way back. Collection + Playlist are equal width. The
+  // weights are whole numbers because a lone track under 1fr (Now playing on
+  // its own) would fill only that fraction of the row.
+  const panels = [
+    {
+      title: "Home",
+      Icon: LayoutGrid,
+      open: !homeCollapsed,
+      setCollapsed: setHomeCollapsed,
+      col: "minmax(0, 115fr)",
+    },
+    {
+      title: "Collection",
+      Icon: ListMusic,
+      open: !colCollapsed,
+      setCollapsed: setColCollapsed,
+      col: "minmax(0, 100fr)",
+    },
+    {
+      title: "Playlist",
+      Icon: ListPlus,
+      open: !plCollapsed,
+      setCollapsed: setPlCollapsed,
+      col: "minmax(0, 100fr)",
+    },
+    {
+      title: "Now playing",
+      Icon: Music,
+      open: !npCollapsed,
+      setCollapsed: setNpCollapsed,
+      col: "minmax(300px, 78fr)",
+    },
+  ];
+  const openPanels = panels.filter((p) => p.open);
+  // The last open panel can't be closed, so the screen is never empty.
+  const onlyOnePanel = openPanels.length === 1;
+  const mainCols = openPanels.map((p) => p.col).join(" ");
 
   const albumCount = albums.length;
 
@@ -1035,8 +1064,18 @@ export default function App() {
       {/* Header — suite top-bar grammar (SUITE.md § Top-bar grammar): rounded
           panel card, three-column grid [ title + folder | transport | scan +
           view-switch ]. The m-4/mb-0 sits the card in the same p-4 rhythm as
-          the main content below it. */}
-      <header className="m-4 mb-0 shrink-0 rounded-lg bg-panel shadow-md grid grid-cols-[1fr_auto_1fr] items-center gap-4 px-4 py-3">
+          the main content below it.
+
+          Below 1400px that doesn't fit on one line, so the panel buttons,
+          search and transport take a second row. The left zone dissolves
+          (`contents`) so its two halves can sit in different rows. The last
+          column is the transport's width, and the scan + view-switch zone
+          above spans past it, so it doesn't squeeze the search. */}
+      <header
+        className="m-4 mb-0 shrink-0 rounded-lg bg-panel shadow-md grid items-center gap-x-4 gap-y-2 px-4 py-3
+                   grid-cols-[minmax(0,1fr)_auto_13.25rem] min-[1400px]:grid-cols-[1fr_auto_1fr]"
+      >
+        <div className="contents min-[1400px]:flex items-center gap-3 min-w-0">
         <div className="flex items-center gap-3 min-w-0">
           <h1 className="text-2xl font-bold tracking-tight leading-none shrink-0">
             <button
@@ -1069,14 +1108,42 @@ export default function App() {
             <FolderOpen size={14} className="shrink-0" />
             <span className="truncate max-w-[280px]">{musicRoot || "…"}</span>
           </button>
-          {/* Library search, promoted out of the Collection panel into the
-              header so it gets the full left-column width. Only the split
-              (library) view is filtered by `filter`, so it only shows there —
-              the table/current views have their own surfaces. `flex-1 min-w-0`
-              lets it grow into the leftover width without pushing the centred
-              transport (its min-content stays near zero). */}
+        </div>
+        <div className="order-3 col-span-2 min-[1400px]:order-none flex-1 flex items-center gap-3 min-w-0">
+          {/* Panel buttons: lit = open and on screen. From the table or feed
+              view, a button goes back to the panels with that one open. */}
+          <div className="inline-flex gap-1 shrink-0" role="group" aria-label="Panels">
+            {panels.map(({ title, Icon, open, setCollapsed }) => {
+              const showing = open && view === "library";
+              const locked = showing && onlyOnePanel;
+              return (
+                <button
+                  key={title}
+                  onClick={() => {
+                    if (locked) return;
+                    setView("library");
+                    setCollapsed(showing);
+                  }}
+                  title={
+                    locked
+                      ? `${title} (the only panel open)`
+                      : `${showing ? "Close" : "Open"} ${title}`
+                  }
+                  aria-label={title}
+                  aria-pressed={showing}
+                  aria-disabled={locked}
+                  className={cn(modeBtn(showing), locked && "cursor-default")}
+                >
+                  <Icon size={14} />
+                </button>
+              );
+            })}
+          </div>
+          {/* Library search: filters Home and the Collection, so it only shows
+              with the panels. The table and current views have their own
+              surfaces. */}
           {view === "library" && (
-            <div className="relative flex-1 min-w-0">
+            <div className="relative flex-1 min-w-0 max-w-[14rem]">
               <Search
                 size={13}
                 className="absolute left-2 top-1/2 -translate-y-1/2 text-fg/55 pointer-events-none"
@@ -1091,9 +1158,10 @@ export default function App() {
             </div>
           )}
         </div>
+        </div>
 
         {/* Master transport — mirrors the bottom bar; matches smpl's header. */}
-        <div className="inline-flex gap-1 justify-self-center">
+        <div className="order-4 min-[1400px]:order-none inline-flex gap-1 justify-self-end min-[1400px]:justify-self-center">
           <button
             onClick={toggleShuffle}
             title={shuffle ? "Shuffle: on" : "Shuffle: off"}
@@ -1161,7 +1229,7 @@ export default function App() {
           </button>
         </div>
 
-        <div className="flex items-center gap-3 shrink-0 justify-self-end">
+        <div className="order-2 col-span-2 min-[1400px]:order-none min-[1400px]:col-span-1 flex items-center gap-3 shrink-0 justify-self-end">
           {/* Scan feedback: status text on top, the progress bar stacked
               directly beneath it at the same width — so the meter costs no
               horizontal room at rest (it's a thin muted line under the text,
@@ -1172,7 +1240,7 @@ export default function App() {
               whole header (transport included) sideways many times a second.
               Reserving one stable width kills the reflow — text grows leftward
               into the slack, the Scan button never moves. */}
-          <div className="min-w-[19rem] flex flex-col gap-1">
+          <div className="min-w-[14rem] min-[1400px]:min-w-[19rem] flex flex-col gap-1">
           <div className="flex justify-end">
           {scanning ? (
             <span className="text-[12px] text-accent whitespace-nowrap font-mono tabular-nums">
@@ -1284,50 +1352,36 @@ export default function App() {
         className="flex-1 min-h-0 grid gap-4 p-4"
         style={{ gridTemplateColumns: mainCols }}
       >
-        {/* Home — recent releases as a cover grid (rolling, by year tag). */}
-        {homeCollapsed ? (
-          <CollapsedStrip
-            title="Home"
-            icon={<LayoutGrid size={15} />}
-            onExpand={() => setHomeCollapsed(false)}
-          />
-        ) : (
-          <Section
-            title="Home"
-            icon={<LayoutGrid size={15} />}
-            iconOnly
-            elastic
-            className="min-w-0"
-            onTitleClick={() => setHomeCollapsed(true)}
-            actions={<HomeSizeToggle value={homeSize} onChange={setHomeSize} />}
-          >
-            <div className="flex-1 min-h-0 overflow-y-auto pr-1 [scrollbar-gutter:stable]">
-              {loadingAlbums ? (
-                <div className="px-2 py-4 text-sm text-muted flex items-center gap-2">
-                  <Loader2 size={14} className="animate-spin" /> {loadPhase}
-                </div>
-              ) : (
-                <HomeGrid
-                  albums={albums}
-                  filter={filter}
-                  onPlay={play}
-                  onAddToPlaylist={addToPlaylist}
-                  currentAlbumId={current?.albumId ?? null}
-                  size={homeSize}
-                />
-              )}
+        {/* Home — the whole library as covers, newest year first. Closed, it
+            is hidden rather than unmounted, so it keeps its place. */}
+        <Section
+          title="Home"
+          icon={<LayoutGrid size={15} />}
+          iconOnly
+          elastic
+          className={cn("min-w-0", homeCollapsed && "hidden")}
+          onTitleClick={() => setHomeCollapsed(true)}
+          titleLocked={onlyOnePanel}
+          actions={<HomeSizeToggle value={homeSize} onChange={setHomeSize} />}
+        >
+          {loadingAlbums ? (
+            <div className="px-2 py-4 text-sm text-muted flex items-center gap-2">
+              <Loader2 size={14} className="animate-spin" /> {loadPhase}
             </div>
-          </Section>
-        )}
+          ) : (
+            <HomeGrid
+              albums={albums}
+              filter={filter}
+              onPlay={play}
+              onAddToPlaylist={addToPlaylist}
+              currentAlbumId={current?.albumId ?? null}
+              size={homeSize}
+            />
+          )}
+        </Section>
 
         {/* Collection (with sort + filter) */}
-        {colCollapsed ? (
-          <CollapsedStrip
-            title="Collection"
-            icon={<ListMusic size={15} />}
-            onExpand={() => setColCollapsed(false)}
-          />
-        ) : (
+        {!colCollapsed && (
           <Section
             title="Collection"
             icon={<ListMusic size={15} />}
@@ -1335,6 +1389,7 @@ export default function App() {
             elastic
             className="min-w-0"
             onTitleClick={() => setColCollapsed(true)}
+            titleLocked={onlyOnePanel}
           >
             {/* sort + filter controls (the text search now lives in the
                 header — see the left-zone Search input). */}
@@ -1437,13 +1492,7 @@ export default function App() {
         )}
 
         {/* Playlist */}
-        {plCollapsed ? (
-          <CollapsedStrip
-            title="Playlist"
-            icon={<ListPlus size={15} />}
-            onExpand={() => setPlCollapsed(false)}
-          />
-        ) : (
+        {!plCollapsed && (
           <Section
             title="Playlist"
             icon={<ListPlus size={15} />}
@@ -1451,6 +1500,7 @@ export default function App() {
             elastic
             className="min-w-0"
             onTitleClick={() => setPlCollapsed(true)}
+            titleLocked={onlyOnePanel}
           >
             <div className="flex-1 min-h-0 overflow-y-auto pr-1 [scrollbar-gutter:stable]">
               <Playlist
@@ -1474,86 +1524,86 @@ export default function App() {
         )}
 
         {/* Stage — album art or the live video, then the spectrum beneath. */}
-        {npCollapsed ? (
-          <CollapsedStrip
+        {/* Closed, it is hidden rather than unmounted: it holds the <video>
+            that plays an mp4, and removing that would stop it. */}
+        <div
+          className={cn(
+            "flex flex-col gap-3 min-h-0 min-w-0",
+            npCollapsed && "hidden",
+          )}
+        >
+          <Section
             title="Now playing"
-            icon={<Music size={15} />}
-            onExpand={() => setNpCollapsed(false)}
-          />
-        ) : (
-          <div className="flex flex-col gap-3 min-h-0 min-w-0">
+            icon={currentIsPlayableVideo ? <Film size={15} /> : <Music size={15} />}
+            iconOnly
+            onTitleClick={() => setNpCollapsed(true)}
+            titleLocked={onlyOnePanel}
+          >
+            <NowPlaying
+              track={current}
+              album={currentAlbum}
+              isPlayableVideo={currentIsPlayableVideo}
+              mediaBase={mediaBaseUrl}
+              volume={volume}
+              elRef={videoElRef}
+              bpm={bpm}
+              compact={lyricsOpen}
+              onAddLyrics={current && !lyrics && !lyricsEdit ? startLyricsEdit : undefined}
+            />
+          </Section>
+          {/* Lyrics appear only for a track that has a sidecar file. Open,
+              they need real height, and this column has none to spare: the
+              art and its captions already fill it. So open lyrics halve the
+              art (NowPlaying `compact`) and stand in for the spectrum;
+              collapsed, they are a header and everything is as it was. */}
+          {(lyrics || lyricsEdit) && (
             <Section
-              title="Now playing"
-              icon={currentIsPlayableVideo ? <Film size={15} /> : <Music size={15} />}
+              title={lyrics ? `Lyrics — ${lyrics.path.split(/[\\/]/).pop()}` : "Lyrics"}
+              icon={<MicVocal size={15} />}
               iconOnly
-              onTitleClick={() => setNpCollapsed(true)}
+              elastic={lyricsOpen}
+              className={lyricsOpen ? "flex-1 min-h-[10rem]" : undefined}
+              // Collapsing mid-edit would hide a draft; the editor has its
+              // own Cancel.
+              onTitleClick={lyricsEdit ? undefined : () => setLyricsCollapsed(!lyricsCollapsed)}
             >
-              <NowPlaying
-                track={current}
-                album={currentAlbum}
-                isPlayableVideo={currentIsPlayableVideo}
-                mediaBase={mediaBaseUrl}
-                volume={volume}
-                elRef={videoElRef}
-                bpm={bpm}
-                compact={lyricsOpen}
-                onAddLyrics={current && !lyrics && !lyricsEdit ? startLyricsEdit : undefined}
-              />
-            </Section>
-            {/* Lyrics appear only for a track that has a sidecar file. Open,
-                they need real height, and this column has none to spare: the
-                art and its captions already fill it. So open lyrics halve the
-                art (NowPlaying `compact`) and stand in for the spectrum;
-                collapsed, they are a header and everything is as it was. */}
-            {(lyrics || lyricsEdit) && (
-              <Section
-                title={lyrics ? `Lyrics — ${lyrics.path.split(/[\\/]/).pop()}` : "Lyrics"}
-                icon={<MicVocal size={15} />}
-                iconOnly
-                elastic={lyricsOpen}
-                className={lyricsOpen ? "flex-1 min-h-[10rem]" : undefined}
-                // Collapsing mid-edit would hide a draft; the editor has its
-                // own Cancel.
-                onTitleClick={lyricsEdit ? undefined : () => setLyricsCollapsed(!lyricsCollapsed)}
-              >
-                {lyricsEdit ? (
-                  <LyricsEditor
-                    key={lyricsEdit.path}
-                    trackTitle={lyricsEdit.title}
-                    initial={lyricsEdit.initial}
-                    onSave={saveLyricsEdit}
-                    onCancel={() => setLyricsEdit(null)}
+              {lyricsEdit ? (
+                <LyricsEditor
+                  key={lyricsEdit.path}
+                  trackTitle={lyricsEdit.title}
+                  initial={lyricsEdit.initial}
+                  onSave={saveLyricsEdit}
+                  onCancel={() => setLyricsEdit(null)}
+                />
+              ) : (
+                lyricsOpen &&
+                lyrics && (
+                  <Lyrics
+                    text={lyrics.text}
+                    currentTime={currentTime}
+                    onSeek={seek}
+                    onEdit={startLyricsEdit}
                   />
-                ) : (
-                  lyricsOpen &&
-                  lyrics && (
-                    <Lyrics
-                      text={lyrics.text}
-                      currentTime={currentTime}
-                      onSeek={seek}
-                      onEdit={startLyricsEdit}
-                    />
-                  )
-                )}
-              </Section>
-            )}
-            {!lyricsOpen && (
-            <Section
-              title="Spectrum"
-              icon={<AudioLines size={15} />}
-              iconOnly
-              elastic
-              className="flex-1"
-            >
-              <div className="flex-1 min-h-0">
-                {/* Only animate while actually playing — gating on a loaded
-                    track alone polled at 30fps even while paused. */}
-                <Spectrum mode={spectrumMode} />
-              </div>
+                )
+              )}
             </Section>
-            )}
-          </div>
-        )}
+          )}
+          {!lyricsOpen && (
+          <Section
+            title="Spectrum"
+            icon={<AudioLines size={15} />}
+            iconOnly
+            elastic
+            className="flex-1"
+          >
+            <div className="flex-1 min-h-0">
+              {/* Only animate while actually playing — gating on a loaded
+                  track alone polled at 30fps even while paused. */}
+              <Spectrum mode={spectrumMode} />
+            </div>
+          </Section>
+          )}
+        </div>
       </div>
       )}
 

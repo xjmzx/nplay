@@ -1,48 +1,37 @@
-import { memo, useEffect, useMemo, useState } from "react";
-import { Film, Music4, Play, Plus } from "lucide-react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { Film, Play, Plus } from "lucide-react";
 import { COLLECTION_DND } from "../lib/dnd";
 import { matches, searchKey } from "../lib/search";
 import { fileSrc, listAlbumTracks, type Album, type Track } from "../lib/tauri";
 import type { HomeSize } from "./HomeSizeToggle";
+import { YearCell, YearGrid } from "./YearCell";
 
 /** Per cover size: the grid's minimum tile width (auto-fill, so the column
  *  count follows Home's own width, which changes as other panels collapse)
  *  and its gap. */
 const GRID: Record<HomeSize, string> = {
-  lg: "gap-3 grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))]",
-  md: "gap-2 grid-cols-[repeat(auto-fill,minmax(6rem,1fr))]",
-  sm: "gap-1.5 grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))]",
+  lg: "[--gap:0.75rem] grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))]",
+  md: "[--gap:0.5rem] grid-cols-[repeat(auto-fill,minmax(6rem,1fr))]",
+  sm: "[--gap:0.375rem] grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))]",
 };
 
-/** How many release years Home spans, counting the current one. */
-const HOME_YEARS = 5;
+/** Covers added at a time: the first lot, then another each time the end of
+ *  the grid nears the bottom of the scroll box. Home spans the whole library,
+ *  and decoding a few thousand covers at once would take gigabytes. */
+const PAGE_SIZE = 120;
 
-/** First release year Home shows. Tags only carry a year, so the window is
- *  year-precise — in 2026 it holds 2022–2026, and from 1 January 2027 it rolls
- *  to 2023–2027. Folder dates were considered and rejected: bulk moves
- *  rewrote most of them. */
-export function homeSince(now: Date): number {
-  return now.getFullYear() - (HOME_YEARS - 1);
-}
+const yearOf = (a: Album): number | null => a.year || null;
 
-/** Today's date, re-read hourly and on window focus, so a window left open
- *  across New Year rolls forward on its own. */
-function useToday(): Date {
-  const [today, setToday] = useState(() => new Date());
-  useEffect(() => {
-    const tick = () =>
-      setToday((prev) => {
-        const now = new Date();
-        return now.toDateString() === prev.toDateString() ? prev : now;
-      });
-    const id = setInterval(tick, 60 * 60 * 1000);
-    window.addEventListener("focus", tick);
-    return () => {
-      clearInterval(id);
-      window.removeEventListener("focus", tick);
-    };
-  }, []);
-  return today;
+const collator = new Intl.Collator(undefined, { sensitivity: "base" });
+
+// Newest year first and no year last; within a year, by artist then album.
+// ndisc's cover grids sort the same way.
+function byYear(a: Album, b: Album): number {
+  return (
+    (yearOf(b) ?? 0) - (yearOf(a) ?? 0) ||
+    collator.compare(a.artist, b.artist) ||
+    collator.compare(a.album, b.album)
+  );
 }
 
 interface HomeGridProps {
@@ -68,31 +57,51 @@ function HomeGridImpl({
   currentAlbumId,
   size,
 }: HomeGridProps) {
-  const today = useToday();
-  const since = homeSince(today);
-
-  // Newest year first; within a year, by artist then album.
-  const years = useMemo(() => {
+  const items = useMemo(() => {
     const f = searchKey(filter.trim());
-    const recent = albums.filter(
-      (a) =>
-        a.year !== null &&
-        a.year >= since &&
-        (!f || matches(a.artist, f) || matches(a.album, f)),
+    return albums
+      .filter((a) => !f || matches(a.artist, f) || matches(a.album, f))
+      .sort(byYear);
+  }, [albums, filter]);
+  // Over every album, not just the covers paged in so far.
+  const yearCounts = useMemo(() => {
+    const n = new Map<number | null, number>();
+    for (const a of items) n.set(yearOf(a), (n.get(yearOf(a)) ?? 0) + 1);
+    return n;
+  }, [items]);
+
+  // An object, so every reset and every load is a new value, even when the
+  // count ends up the same. A reset and a load can land in one update (240 to
+  // 120 and back to 240), and the observer below must still restart after it:
+  // it only reports a change, so one left watching a sentinel that stays in
+  // range would never load again.
+  const [page, setPage] = useState({ shown: PAGE_SIZE });
+  const boxRef = useRef<HTMLDivElement>(null);
+  const sentinelRef = useRef<HTMLDivElement>(null);
+
+  // A new search starts again at the top. A rescan keeps your place.
+  useEffect(() => {
+    setPage({ shown: PAGE_SIZE });
+    boxRef.current?.scrollTo({ top: 0 });
+  }, [filter]);
+
+  const paged = items.slice(0, page.shown);
+  const hasMore = items.length > paged.length;
+
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!hasMore || !el) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting)
+          setPage((p) => ({ shown: p.shown + PAGE_SIZE }));
+      },
+      { root: boxRef.current, rootMargin: "400px 0px" },
     );
-    const byYear = new Map<number, Album[]>();
-    for (const a of recent) {
-      const list = byYear.get(a.year!) ?? [];
-      list.push(a);
-      byYear.set(a.year!, list);
-    }
-    const cmp = (x: Album, y: Album) =>
-      x.artist.localeCompare(y.artist, undefined, { sensitivity: "base" }) ||
-      x.album.localeCompare(y.album, undefined, { sensitivity: "base" });
-    return [...byYear.entries()]
-      .sort((a, b) => b[0] - a[0])
-      .map(([year, list]) => ({ year, albums: list.sort(cmp) }));
-  }, [albums, filter, since]);
+    io.observe(el);
+    return () => io.disconnect();
+    // Re-key on page so a sentinel still in view keeps filling.
+  }, [hasMore, page]);
 
   async function withTracks(albumId: number, fn: (t: Track[]) => void) {
     try {
@@ -103,40 +112,39 @@ function HomeGridImpl({
     }
   }
 
-  if (!years.length) {
-    return (
-      <div className="px-2 py-4 text-sm text-muted">
-        {filter.trim()
-          ? "No recent releases match."
-          : `No releases tagged ${since} or later.`}
-      </div>
-    );
-  }
-
   return (
-    <div className="flex flex-col gap-4 pb-2">
-      {years.map(({ year, albums }) => (
-        <div key={year}>
-          <div className="flex items-baseline gap-2 mb-2 px-0.5">
-            <span className="text-accent font-semibold tabular-nums">{year}</span>
-            <span className="text-[11px] text-muted tabular-nums">
-              {albums.length} {albums.length === 1 ? "release" : "releases"}
-            </span>
-          </div>
-          <div className={"grid " + GRID[size]}>
-            {albums.map((al) => (
-              <Tile
-                key={al.id}
-                album={al}
-                playing={al.id === currentAlbumId}
-                size={size}
-                onPlay={() => withTracks(al.id, (t) => onPlay(t, 0))}
-                onAdd={() => withTracks(al.id, onAddToPlaylist)}
-              />
-            ))}
-          </div>
+    <div
+      ref={boxRef}
+      className="flex-1 min-h-0 overflow-y-auto pr-1 [scrollbar-gutter:stable]"
+    >
+      {items.length === 0 ? (
+        <div className="px-2 py-4 text-sm text-muted">
+          {filter.trim() ? "No albums match." : "No albums yet."}
         </div>
-      ))}
+      ) : (
+        // One grid for every year, so a year starts right after the last one ends.
+        <YearGrid className={GRID[size]}>
+          {paged.map((al, i) => {
+            const year = yearOf(al);
+            const starts = i === 0 || yearOf(paged[i - 1]) !== year;
+            return (
+              <YearCell
+                key={al.id}
+                label={starts ? { year, count: yearCounts.get(year) ?? 0 } : undefined}
+              >
+                <Tile
+                  album={al}
+                  playing={al.id === currentAlbumId}
+                  size={size}
+                  onPlay={() => withTracks(al.id, (t) => onPlay(t, 0))}
+                  onAdd={() => withTracks(al.id, onAddToPlaylist)}
+                />
+              </YearCell>
+            );
+          })}
+        </YearGrid>
+      )}
+      {hasMore && <div ref={sentinelRef} className="h-px" />}
     </div>
   );
 }
@@ -186,8 +194,17 @@ function Tile({
             className="absolute inset-0 w-full h-full object-cover"
           />
         ) : (
-          <div className="absolute inset-0 flex items-center justify-center">
-            <Music4 size={size === "sm" ? 20 : size === "md" ? 28 : 36} className="text-muted/40" strokeWidth={1.2} />
+          <div className="absolute inset-0 flex items-center justify-center p-1.5">
+            {/* Covers have no caption, so without artwork the title is the
+                only thing that says which album this is. */}
+            <span
+              className={
+                (size === "lg" ? "text-[12px]" : "text-[10px]") +
+                " leading-tight text-center text-muted line-clamp-4 [overflow-wrap:anywhere]"
+              }
+            >
+              {album.album}
+            </span>
           </div>
         )}
         {album.hasVideo && (
@@ -199,7 +216,7 @@ function Tile({
         {/* Click the art to play; the corner button appends instead. */}
         <button
           onClick={onPlay}
-          title={`Play ${album.album}`}
+          title={[album.album, album.artist, album.label].filter(Boolean).join(" · ")}
           aria-label={`Play ${album.album}`}
           className="absolute inset-0 flex items-center justify-center bg-bg/0
                      group-hover:bg-bg/45 transition-colors"
@@ -220,36 +237,6 @@ function Tile({
           <Plus size={14} />
         </button>
       </div>
-      {/* Small covers keep only the album title; artist and label move to
-          the tooltip, which a 4.5rem tile has no room to print. */}
-      {size === "sm" ? (
-        <div
-          className="mt-1 px-0.5 text-[11px] text-fg/80 truncate"
-          title={[album.album, album.artist, album.label].filter(Boolean).join(" · ")}
-        >
-          {album.album}
-        </div>
-      ) : (
-        <div className={size === "md" ? "mt-1 px-0.5" : "mt-1.5 px-0.5"}>
-          <div
-            className={(size === "md" ? "text-[12px]" : "text-[13px]") + " text-fg truncate"}
-            title={album.album}
-          >
-            {album.album}
-          </div>
-          <div
-            className={(size === "md" ? "text-[11px]" : "text-[12px]") + " text-fg/60 truncate"}
-            title={album.artist}
-          >
-            {album.artist}
-          </div>
-          {album.label && (
-            <div className="text-[11px] text-muted truncate" title={album.label}>
-              {album.label}
-            </div>
-          )}
-        </div>
-      )}
     </div>
   );
 }
