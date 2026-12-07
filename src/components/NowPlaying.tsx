@@ -59,11 +59,12 @@ export function NowPlaying({
   // image stays mounted at opacity 0 so it can fade *out* rather than being
   // yanked. It only ever gets replaced by the next cover, never cleared.
   const [shownCover, setShownCover] = useState<string | null>(null);
-  const [coverLoaded, setCoverLoaded] = useState(false);
+  // Which cover has loaded, not just whether one has. Playing the same album
+  // again after Stop keeps the same image, so it never fires another load
+  // event. A flag reset for each new `cover` would keep it hidden.
+  const [loadedCover, setLoadedCover] = useState<string | null>(null);
   useEffect(() => {
-    if (!cover) return;
-    setShownCover(cover);
-    setCoverLoaded(false);
+    if (cover) setShownCover(cover);
   }, [cover]);
 
   // The format specs read as one group; BPM is a musical fact, not a container
@@ -142,11 +143,13 @@ export function NowPlaying({
             <img
               src={fileSrc(shownCover)}
               alt={album?.album ?? ""}
-              onLoad={() => setCoverLoaded(true)}
+              onLoad={() => setLoadedCover(shownCover)}
               onError={() => setErrored(shownCover)}
               className={cn(
                 "absolute inset-0 w-full h-full object-cover transition-opacity duration-500",
-                showImage && coverLoaded ? "opacity-100" : "opacity-0",
+                showImage && loadedCover === shownCover
+                  ? "opacity-100"
+                  : "opacity-0",
               )}
             />
           )}
