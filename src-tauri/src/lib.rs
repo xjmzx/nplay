@@ -248,6 +248,9 @@ fn open(app: &AppHandle) -> Result<Connection, String> {
     // `music` for the main library). NULL on rows from before sources existed:
     // those are the main library's, and the next scan rewrites them.
     let _ = conn.execute("ALTER TABLE albums ADD COLUMN source TEXT", []);
+    // ndisc's cover mark for the album (JSON, from cover-marks.json): what the
+    // Home grid draws over the cover. Joined by folder, like the label.
+    let _ = conn.execute("ALTER TABLE albums ADD COLUMN mark TEXT", []);
     Ok(conn)
 }
 
@@ -443,11 +446,50 @@ fn apply_catalogue(conn: &Connection) -> Result<usize, String> {
     Ok(matched)
 }
 
-/// Re-pull labels from ndisc's catalogue export without a full rescan — use
-/// after re-exporting the manifest from ndisc.
+#[derive(Deserialize)]
+struct CoverMarksFile {
+    #[serde(default)]
+    releases: Vec<serde_json::Value>,
+}
+
+/// Join ndisc's `cover-marks.json` onto our albums by folder: each album gets
+/// the mark ndisc draws on its cover (medium, source colour, partial, genres),
+/// kept as ndisc wrote it. Every mark is replaced, so one ndisc no longer has
+/// goes too. A missing file leaves the marks as they are.
+fn apply_cover_marks(conn: &Connection) -> Result<usize, String> {
+    let raw = match fs::read_to_string(suite_shared_dir()?.join("cover-marks.json")) {
+        Ok(s) => s,
+        Err(_) => return Ok(0),
+    };
+    let file: CoverMarksFile =
+        serde_json::from_str(&raw).map_err(|e| format!("cover-marks.json: {e}"))?;
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute("UPDATE albums SET mark = NULL", [])
+        .map_err(|e| e.to_string())?;
+    let mut matched = 0usize;
+    {
+        let mut stmt = tx
+            .prepare("UPDATE albums SET mark = ?1 WHERE dir = ?2")
+            .map_err(|e| e.to_string())?;
+        for m in &file.releases {
+            let Some(dir) = m.get("dir").and_then(|d| d.as_str()) else {
+                continue;
+            };
+            matched += stmt
+                .execute(params![m.to_string(), dir])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(matched)
+}
+
+/// Re-pull labels and cover marks from ndisc's exports without a full rescan —
+/// use after ndisc has rewritten them.
 #[tauri::command]
 fn refresh_catalogue(app: AppHandle) -> Result<usize, String> {
     let conn = open(&app)?;
+    let _ = apply_cover_marks(&conn);
     apply_catalogue(&conn)
 }
 
@@ -1241,6 +1283,7 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
     // Enrich the freshly-indexed albums with ndisc's label / catalog. Best
     // effort: a missing or stale export must never fail a scan.
     let _ = apply_catalogue(&conn);
+    let _ = apply_cover_marks(&conn);
 
     let _ = app.emit(
         "scan-progress",
@@ -1303,6 +1346,8 @@ struct AlbumRow {
     label: Option<String>,
     /// The library source it was scanned from.
     source: String,
+    /// ndisc's cover mark (see `apply_cover_marks`), or null.
+    mark: Option<serde_json::Value>,
 }
 
 #[tauri::command]
@@ -1311,7 +1356,7 @@ fn list_albums(app: AppHandle) -> Result<Vec<AlbumRow>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT id, artist, album, year, track_count, has_video, cover_path, label,
-                    COALESCE(source, ?1)
+                    COALESCE(source, ?1), mark
              FROM albums
              ORDER BY artist COLLATE NOCASE, year, album COLLATE NOCASE",
         )
@@ -1328,6 +1373,9 @@ fn list_albums(app: AppHandle) -> Result<Vec<AlbumRow>, String> {
                 cover_path: r.get(6)?,
                 label: r.get(7)?,
                 source: r.get(8)?,
+                mark: r
+                    .get::<_, Option<String>>(9)?
+                    .and_then(|m| serde_json::from_str(&m).ok()),
             })
         })
         .map_err(|e| e.to_string())?;

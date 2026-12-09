@@ -19,6 +19,21 @@ export interface Album {
   /** The library source it was scanned from: `music` for the main library, or
    *  a roots.json name such as `music_mixes`. */
   source: string;
+  /** ndisc's cover mark for this album, from its cover-marks.json; null when
+   *  ndisc hasn't catalogued the folder (or hasn't written the file yet). */
+  mark: CoverMark | null;
+}
+
+/** What ndisc draws on a release's cover: medium ring, source dot (colour or
+ *  grey, faded when partial) and genre dots. Decided in ndisc; drawn here. */
+export interface CoverMark {
+  dir: string;
+  physical: boolean;
+  color: string | null;
+  partial: boolean;
+  have: string;
+  source: string;
+  genres: string[];
 }
 
 /** A library folder nplay scans: the main library, then every other

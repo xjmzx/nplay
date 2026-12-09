@@ -5,6 +5,7 @@ import { matches, searchKey } from "../lib/search";
 import { fileSrc, listAlbumTracks, type Album, type Track } from "../lib/tauri";
 import type { HomeSize } from "./HomeSizeToggle";
 import { YearCell, YearGrid } from "./YearCell";
+import { GenreDots, MarkChip } from "./CoverMark";
 
 /** Per cover size: the grid's minimum tile width (auto-fill, so the column
  *  count follows Home's own width, which changes as other panels collapse)
@@ -207,10 +208,17 @@ function Tile({
             </span>
           </div>
         )}
+        {/* ndisc's cover mark, when ndisc knows this album. The video badge
+            moves to the top-right so the two never share a corner. */}
+        {album.mark && <MarkChip mark={album.mark} size={size} />}
+        {album.mark && <GenreDots genres={album.mark.genres} size={size} />}
         {album.hasVideo && (
           <Film
             size={13}
-            className="absolute top-1.5 left-1.5 text-fg/80 drop-shadow"
+            className={
+              "absolute top-1.5 text-fg/80 drop-shadow " +
+              (album.mark ? "right-1.5" : "left-1.5")
+            }
           />
         )}
         {/* Click the art to play; the corner button appends instead. */}

@@ -5,6 +5,24 @@ siblings (ndisc / ndisc.view / glmps), nplay is a local player and **not** a
 participant in the ndisc Nostr wire contract, so it tracks a single axis: this
 app's own semver, below.
 
+## Unreleased
+
+### Added — ndisc's cover marks on Home
+
+Home's covers carry the same mark ndisc draws on its cover grids: the medium
+ring (filled for physical), the source dot in the source's colour (grey for no
+source, faded when the source gave only part of the digital copy) and up to
+five genre dots. They read ndisc's new `cover-marks.json`, joined by folder
+like the labels, and refresh whenever the library loads, without a rescan.
+
+- **Large covers:** ring, the word, source dot; genre dots bottom-left.
+- **Medium covers:** ring and source dot; smaller genre dots.
+- **Small covers:** ring and source dot only, as on ndisc's cover wall.
+
+Albums ndisc doesn't know have no mark. The video badge moves to the top-right
+corner on covers that have one. The genre colours are ndisc's palette, copied
+verbatim.
+
 ## 0.5.0 — 2026-12-09
 
 ### Added — more than one library folder
