@@ -244,7 +244,138 @@ fn open(app: &AppHandle) -> Result<Connection, String> {
     // it for ~77% of the catalogue. Populated by apply_catalogue().
     let _ = conn.execute("ALTER TABLE albums ADD COLUMN label TEXT", []);
     let _ = conn.execute("ALTER TABLE albums ADD COLUMN catalog TEXT", []);
+    // Which library source an album was scanned from (roots.json name, or
+    // `music` for the main library). NULL on rows from before sources existed:
+    // those are the main library's, and the next scan rewrites them.
+    let _ = conn.execute("ALTER TABLE albums ADD COLUMN source TEXT", []);
     Ok(conn)
+}
+
+// ---- library sources (ndisc docs/library-roots-design-2026-12-08) ----------
+//
+// The main library is `musicRoot`, as it always was. Every other
+// `type: "source"` folder in the suite's roots.json (such as `music_mixes`) is
+// scanned into the same index, each album tagged with the source it came from,
+// so the player shows one library with a source filter. A source folder that
+// isn't there (an unmounted drive) is skipped, and its albums are kept as they
+// were rather than dropped. With no roots.json, only `musicRoot` is scanned.
+
+#[derive(Debug, Deserialize, Default)]
+struct SuiteRootEntry {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default)]
+    paths: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct SuiteRootsManifest {
+    #[serde(default)]
+    roots: BTreeMap<String, SuiteRootEntry>,
+}
+
+/// Config counterpart of `suite_shared_dir`; resolves as ndisc, ntree and
+/// nsmpl do.
+fn suite_config_dir() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    {
+        let base =
+            std::env::var("LOCALAPPDATA").map_err(|e| format!("LOCALAPPDATA: {e}"))?;
+        Ok(PathBuf::from(base).join("ndisc-suite"))
+    }
+    #[cfg(not(windows))]
+    {
+        let home = std::env::var("HOME").map_err(|e| format!("HOME: {e}"))?;
+        Ok(PathBuf::from(home).join(".config/ndisc-suite"))
+    }
+}
+
+/// Tolerant: a missing or malformed file is "no extra sources", never an error.
+fn load_suite_roots() -> SuiteRootsManifest {
+    suite_config_dir()
+        .ok()
+        .and_then(|d| fs::read_to_string(d.join("roots.json")).ok())
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// One folder the scan walks.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySource {
+    /// roots.json name; `music` for a main library roots.json doesn't name.
+    pub name: String,
+    pub path: String,
+    /// The main library (`musicRoot`).
+    pub primary: bool,
+    pub exists: bool,
+}
+
+const MAIN_SOURCE: &str = "music";
+
+/// The main library first, then every other source root. Pure apart from
+/// `exists`. A root inside one already listed is skipped: the outer walk finds
+/// it anyway, and a file must not be indexed twice.
+fn library_sources_from(main_root: &str, m: &SuiteRootsManifest) -> Vec<LibrarySource> {
+    let norm = |p: &str| PathBuf::from(p.trim().trim_end_matches(['/', '\\']));
+    let main = norm(main_root);
+    let first_path = |e: &SuiteRootEntry| {
+        e.paths.iter().map(|p| p.trim()).find(|p| !p.is_empty()).map(str::to_owned)
+    };
+    let main_name = m
+        .roots
+        .iter()
+        .find(|(_, e)| e.kind.as_deref() == Some("source") && e.paths.iter().any(|x| norm(x) == main))
+        .map(|(n, _)| n.clone())
+        .unwrap_or_else(|| MAIN_SOURCE.to_string());
+    let mut out = vec![LibrarySource {
+        name: main_name,
+        path: main_root.trim().to_string(),
+        primary: true,
+        exists: false,
+    }];
+    for (name, e) in &m.roots {
+        if e.kind.as_deref() != Some("source") {
+            continue;
+        }
+        let Some(path) = first_path(e) else { continue };
+        let pp = norm(&path);
+        if out.iter().any(|s| pp.starts_with(norm(&s.path)) || s.name == *name) {
+            continue;
+        }
+        out.push(LibrarySource { name: name.clone(), path, primary: false, exists: false });
+    }
+    for s in &mut out {
+        s.exists = Path::new(&s.path).is_dir();
+    }
+    out
+}
+
+/// The main library's source name (what a NULL `albums.source` means).
+fn main_source_name(app: &AppHandle) -> String {
+    library_sources_for(app)
+        .into_iter()
+        .next()
+        .map(|s| s.name)
+        .unwrap_or_else(|| MAIN_SOURCE.to_string())
+}
+
+fn library_sources_for(app: &AppHandle) -> Vec<LibrarySource> {
+    library_sources_from(&read_music_root(app), &load_suite_roots())
+}
+
+/// The source a path lives under (deepest match, component-wise).
+fn source_for_path<'a>(sources: &'a [LibrarySource], path: &str) -> Option<&'a LibrarySource> {
+    let p = Path::new(path);
+    sources
+        .iter()
+        .filter(|s| p.starts_with(Path::new(&s.path)))
+        .max_by_key(|s| Path::new(&s.path).components().count())
+}
+
+#[tauri::command]
+fn library_sources(app: AppHandle) -> Vec<LibrarySource> {
+    library_sources_for(&app)
 }
 
 // ---- ndisc catalogue enrichment (read-only) --------------------------------
@@ -761,6 +892,10 @@ struct ScanSummary {
     albums: usize,
     tracks: usize,
     videos: usize,
+    /// Sources scanned (names).
+    scanned: Vec<String>,
+    /// Sources whose folder wasn't there: not scanned, their albums kept.
+    missing: Vec<String>,
 }
 
 /// Pick the most common non-empty value, falling back to `default`.
@@ -797,6 +932,10 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
         return Err(format!("music root is not a directory: {root}"));
     }
     let covers = covers_dir(&app)?;
+    // Every source folder that is there; the main one always is (checked above).
+    let sources = library_sources_for(&app);
+    let scanned: Vec<LibrarySource> = sources.iter().filter(|s| s.exists).cloned().collect();
+    let missing: Vec<String> = sources.iter().filter(|s| !s.exists).map(|s| s.name.clone()).collect();
 
     // 1. Walk for media files. On a large tree the walk alone runs for
     //    several seconds; a single up-front event would leave the header dead
@@ -807,9 +946,13 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
         ScanProgress { phase: "walk".into(), done: 0, total: 0, path: String::new() },
     );
     let mut files: Vec<PathBuf> = Vec::new();
-    for entry in WalkDir::new(&root_pb).into_iter().filter_map(|e| e.ok()) {
+    // Each file's source, by index into `scanned`.
+    let mut file_src: Vec<usize> = Vec::new();
+    for (si, src) in scanned.iter().enumerate() {
+    for entry in WalkDir::new(&src.path).into_iter().filter_map(|e| e.ok()) {
         if entry.file_type().is_file() && is_media(entry.path()) {
             files.push(entry.into_path());
+            file_src.push(si);
             if files.len() % 256 == 0 {
                 let _ = app.emit(
                     "scan-progress",
@@ -822,6 +965,7 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
                 );
             }
         }
+    }
     }
     let total = files.len();
 
@@ -864,9 +1008,10 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
     //    into one album (matching nsmpl). When such a track carries no DISCNUMBER
     //    tag, synthesise its disc number from the folder name so CD1 orders
     //    before CD2.
-    let mut groups: HashMap<PathBuf, Vec<FileMeta>> = HashMap::new();
-    for mut m in metas {
-        let key = release_dir(&m.dir, &root_pb);
+    let mut groups: HashMap<PathBuf, (usize, Vec<FileMeta>)> = HashMap::new();
+    for (mut m, si) in metas.into_iter().zip(file_src.iter().copied()) {
+        let src_root = PathBuf::from(&scanned[si].path);
+        let key = release_dir(&m.dir, &src_root);
         if key != m.dir && m.disc_no.is_none() {
             m.disc_no = m
                 .dir
@@ -874,14 +1019,14 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
                 .and_then(|n| n.to_str())
                 .and_then(disc_no_from_dir_name);
         }
-        groups.entry(key).or_default().push(m);
+        groups.entry(key).or_insert_with(|| (si, Vec::new())).1.push(m);
     }
 
     // 4. Build albums (covers resolved in parallel — disk-bound).
-    let root_for_album = root_pb.clone();
     let mut albums: Vec<AlbumAgg> = groups
         .into_par_iter()
-        .map(|(dir, mut tracks)| {
+        .map(|(dir, (si, mut tracks))| {
+            let root_for_album = PathBuf::from(&scanned[si].path);
             tracks.sort_by(|a, b| {
                 (a.disc_no, a.track_no, &a.path)
                     .cmp(&(b.disc_no, b.track_no, &b.path))
@@ -918,6 +1063,7 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
                 .or_else(|| lone_image(&dir));
 
             AlbumAgg {
+                source: scanned[si].name.clone(),
                 dir,
                 artist,
                 album,
@@ -962,7 +1108,11 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
     // The suite store is the durable copy and wins: it survives a lost
     // library.db entirely, and it is where a human-tapped tempo lives (which
     // must not be overwritten by whatever aubio last guessed into this DB).
-    let stored_bpm = bpm_store_for_root(&root);
+    // Per source: the store keys BPM by (source name, path inside it).
+    let mut stored_bpm: HashMap<String, f64> = HashMap::new();
+    for src in &scanned {
+        stored_bpm.extend(bpm_store_for_root(&src.name, &src.path));
+    }
     let mut prior_bpm = db_bpm.clone();
     prior_bpm.extend(stored_bpm.iter().map(|(k, v)| (k.clone(), *v)));
 
@@ -975,20 +1125,62 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
         .filter(|(p, _)| !stored_bpm.contains_key(*p))
         .map(|(p, b)| (p.clone(), *b, "aubio"))
         .collect();
-    match bpm_store_put_many(&root, &to_export) {
-        Ok(n) if n > 0 => eprintln!("bpm store: exported {n} cached BPM value(s)"),
-        Err(e) => eprintln!("bpm store: export skipped ({e})"),
-        _ => {}
+    for src in &scanned {
+        let mine: Vec<(String, f64, &str)> = to_export
+            .iter()
+            .filter(|(p, _, _)| source_for_path(&scanned, p).map(|s| &s.name) == Some(&src.name))
+            .cloned()
+            .collect();
+        match bpm_store_put_many(&src.name, &src.path, &mine) {
+            Ok(n) if n > 0 => eprintln!("bpm store: exported {n} cached BPM value(s) for {}", src.name),
+            Err(e) => eprintln!("bpm store: export skipped for {} ({e})", src.name),
+            _ => {}
+        }
     }
 
     {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM tracks", []).map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM albums", []).map_err(|e| e.to_string())?;
+        // Rebuild only what was scanned. A missing source's albums stay as they
+        // were: its drive is unmounted, not emptied. NULL is the main library's
+        // (rows from before sources existed).
+        let main_name = scanned.iter().find(|s| s.primary).map(|s| s.name.clone()).unwrap_or_default();
+        for src in &scanned {
+            let null_too = src.name == main_name;
+            tx.execute(
+                "DELETE FROM tracks WHERE album_id IN
+                   (SELECT id FROM albums WHERE source = ?1 OR (?2 AND source IS NULL))",
+                params![src.name, null_too],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "DELETE FROM albums WHERE source = ?1 OR (?2 AND source IS NULL)",
+                params![src.name, null_too],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        // A source no longer in roots.json at all: its albums go.
+        let known: Vec<String> = sources.iter().map(|s| s.name.clone()).collect();
+        let placeholders = known.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let gone_sql = format!(
+            "SELECT id FROM albums WHERE source IS NOT NULL AND source NOT IN ({placeholders})"
+        );
+        let gone: Vec<i64> = {
+            let mut st = tx.prepare(&gone_sql).map_err(|e| e.to_string())?;
+            let ids = st
+                .query_map(rusqlite::params_from_iter(known.iter()), |r| r.get::<_, i64>(0))
+                .map_err(|e| e.to_string())?
+                .filter_map(|r| r.ok())
+                .collect();
+            ids
+        };
+        for id in gone {
+            tx.execute("DELETE FROM tracks WHERE album_id = ?1", params![id]).map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM albums WHERE id = ?1", params![id]).map_err(|e| e.to_string())?;
+        }
         for a in &albums {
             tx.execute(
-                "INSERT INTO albums (artist, album, year, dir, cover_path, track_count, has_video)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO albums (artist, album, year, dir, cover_path, track_count, has_video, source)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     a.artist,
                     a.album,
@@ -997,6 +1189,7 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
                     a.cover_path,
                     a.tracks.len() as i64,
                     a.has_video as i64,
+                    a.source,
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -1058,10 +1251,14 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
         albums: n_albums,
         tracks: n_tracks,
         videos: n_videos,
+        scanned: scanned.iter().map(|s| s.name.clone()).collect(),
+        missing,
     })
 }
 
 struct AlbumAgg {
+    /// The library source it was scanned from.
+    source: String,
     dir: PathBuf,
     artist: String,
     album: String,
@@ -1104,6 +1301,8 @@ struct AlbumRow {
     cover_path: Option<String>,
     /// Joined from ndisc's catalogue export (null when unmatched/unset).
     label: Option<String>,
+    /// The library source it was scanned from.
+    source: String,
 }
 
 #[tauri::command]
@@ -1111,13 +1310,14 @@ fn list_albums(app: AppHandle) -> Result<Vec<AlbumRow>, String> {
     let conn = open(&app)?;
     let mut stmt = conn
         .prepare(
-            "SELECT id, artist, album, year, track_count, has_video, cover_path, label
+            "SELECT id, artist, album, year, track_count, has_video, cover_path, label,
+                    COALESCE(source, ?1)
              FROM albums
              ORDER BY artist COLLATE NOCASE, year, album COLLATE NOCASE",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([], |r| {
+        .query_map(params![main_source_name(&app)], |r| {
             Ok(AlbumRow {
                 id: r.get(0)?,
                 artist: r.get(1)?,
@@ -1127,6 +1327,7 @@ fn list_albums(app: AppHandle) -> Result<Vec<AlbumRow>, String> {
                 has_video: r.get::<_, i64>(5)? != 0,
                 cover_path: r.get(6)?,
                 label: r.get(7)?,
+                source: r.get(8)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -1226,6 +1427,8 @@ struct FlatTrackRow {
     bit_depth: Option<i64>,
     is_video: bool,
     playable: bool,
+    /// The library source its album was scanned from.
+    source: String,
 }
 
 /// Every track in the library, flat, joined with its album. Powers the
@@ -1237,14 +1440,14 @@ fn list_all_tracks(app: AppHandle) -> Result<Vec<FlatTrackRow>, String> {
         .prepare(
             "SELECT t.id, t.album_id, a.artist, a.album, a.year, t.path, t.title,
                     t.track_no, t.disc_no, t.duration, t.codec, t.sample_rate,
-                    t.bit_depth, t.is_video, t.playable
+                    t.bit_depth, t.is_video, t.playable, COALESCE(a.source, ?1)
              FROM tracks t JOIN albums a ON a.id = t.album_id
              ORDER BY a.artist COLLATE NOCASE, a.year, a.album COLLATE NOCASE,
                       t.disc_no, t.track_no, t.path COLLATE NOCASE",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([], |r| {
+        .query_map(params![main_source_name(&app)], |r| {
             Ok(FlatTrackRow {
                 id: r.get(0)?,
                 album_id: r.get(1)?,
@@ -1261,6 +1464,7 @@ fn list_all_tracks(app: AppHandle) -> Result<Vec<FlatTrackRow>, String> {
                 bit_depth: r.get(12)?,
                 is_video: r.get::<_, i64>(13)? != 0,
                 playable: r.get::<_, i64>(14)? != 0,
+                source: r.get(15)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -1406,6 +1610,9 @@ struct ProblemFile {
 #[serde(rename_all = "camelCase")]
 struct LibraryHealth {
     last_scanned_at: Option<i64>,
+    /// Sources whose folder isn't there: not walked, and their indexed files
+    /// are not reported as stale.
+    missing_sources: Vec<String>,
     indexed_tracks: i64,
     /// Media files found on disk right now under the music root.
     on_disk: i64,
@@ -1420,7 +1627,7 @@ struct LibraryHealth {
 /// play. Read-only: touches nothing on disk, changes nothing in the DB.
 #[tauri::command]
 fn library_health(app: AppHandle) -> Result<LibraryHealth, String> {
-    let root = read_music_root(&app);
+    let sources = library_sources_for(&app);
     let conn = open(&app)?;
 
     let last_scanned_at = meta_get(&conn, "last_scanned_at")
@@ -1443,16 +1650,28 @@ fn library_health(app: AppHandle) -> Result<LibraryHealth, String> {
     // Disk side — same media filter the scanner uses, so the diff is apples to
     // apples (anything the scanner would skip must not read as "unindexed").
     let mut on_disk: HashSet<String> = HashSet::new();
-    for entry in WalkDir::new(&root).into_iter().filter_map(|e| e.ok()) {
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        if is_media(entry.path()) {
-            on_disk.insert(entry.path().to_string_lossy().to_string());
+    for src in sources.iter().filter(|s| s.exists) {
+        for entry in WalkDir::new(&src.path).into_iter().filter_map(|e| e.ok()) {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            if is_media(entry.path()) {
+                on_disk.insert(entry.path().to_string_lossy().to_string());
+            }
         }
     }
+    // A file under a source that isn't there was not looked for, so it is not
+    // "gone" — its drive is unmounted.
+    let missing: Vec<&LibrarySource> = sources.iter().filter(|s| !s.exists).collect();
+    let unmounted = |p: &String| {
+        missing.iter().any(|m| Path::new(p).starts_with(Path::new(&m.path)))
+    };
 
-    let mut stale: Vec<String> = indexed.difference(&on_disk).cloned().collect();
+    let mut stale: Vec<String> = indexed
+        .difference(&on_disk)
+        .filter(|p| !unmounted(p))
+        .cloned()
+        .collect();
     let mut unindexed: Vec<String> = on_disk.difference(&indexed).cloned().collect();
     stale.sort();
     unindexed.sort();
@@ -1528,6 +1747,7 @@ fn library_health(app: AppHandle) -> Result<LibraryHealth, String> {
 
     Ok(LibraryHealth {
         last_scanned_at,
+        missing_sources: missing.iter().map(|m| m.name.clone()).collect(),
         indexed_tracks: indexed.len() as i64,
         on_disk: on_disk.len() as i64,
         stale,
@@ -1858,7 +2078,11 @@ fn save_bpm_store(store: &BpmStore) -> Result<(), String> {
 /// Fold a batch of (absolute path, bpm, source) into the store in one
 /// read-modify-write. Batched deliberately: a per-track load+save would be
 /// quadratic over an 18k-track backfill.
-fn bpm_store_put_many(root: &str, items: &[(String, f64, &str)]) -> Result<usize, String> {
+fn bpm_store_put_many(
+    root_name: &str,
+    root: &str,
+    items: &[(String, f64, &str)],
+) -> Result<usize, String> {
     if items.is_empty() {
         return Ok(0);
     }
@@ -1866,7 +2090,7 @@ fn bpm_store_put_many(root: &str, items: &[(String, f64, &str)]) -> Result<usize
     let root_path = Path::new(root);
     let table = store
         .entries
-        .entry(BPM_ROOT_NAME.to_string())
+        .entry(root_name.to_string())
         .or_default();
 
     let now = now_unix();
@@ -1902,7 +2126,7 @@ fn bpm_store_put_many(root: &str, items: &[(String, f64, &str)]) -> Result<usize
     }
     store
         .roots
-        .insert(BPM_ROOT_NAME.to_string(), root.to_string());
+        .insert(root_name.to_string(), root.to_string());
     store.version = BPM_STORE_VERSION;
     store.generated_at = now;
     save_bpm_store(&store)?;
@@ -1910,21 +2134,21 @@ fn bpm_store_put_many(root: &str, items: &[(String, f64, &str)]) -> Result<usize
 }
 
 /// The stored entry for one absolute path, source and all.
-fn bpm_store_entry(root: &str, abs: &str) -> Option<BpmEntry> {
+fn bpm_store_entry(root_name: &str, root: &str, abs: &str) -> Option<BpmEntry> {
     let rel = Path::new(abs).strip_prefix(Path::new(root)).ok()?;
     let key = rel.to_string_lossy().to_string();
     load_bpm_store()
         .entries
-        .get(BPM_ROOT_NAME)
+        .get(root_name)
         .and_then(|t| t.get(&key))
         .cloned()
 }
 
 /// Every stored BPM for `root`, as absolute path → bpm — the shape the scanner
 /// wants when re-seeding the rebuilt `tracks` table.
-fn bpm_store_for_root(root: &str) -> HashMap<String, f64> {
+fn bpm_store_for_root(root_name: &str, root: &str) -> HashMap<String, f64> {
     let store = load_bpm_store();
-    let Some(table) = store.entries.get(BPM_ROOT_NAME) else {
+    let Some(table) = store.entries.get(root_name) else {
         return HashMap::new();
     };
     let root_path = Path::new(root);
@@ -1952,13 +2176,13 @@ struct BpmStoreStats {
 fn bpm_store_stats() -> Result<BpmStoreStats, String> {
     let path = bpm_store_path()?;
     let store = load_bpm_store();
-    let table = store.entries.get(BPM_ROOT_NAME);
+    // Every source's table, not only the main library's.
+    let all = store.entries.values().flat_map(|t| t.values());
+    let (entries, tapped) = all.fold((0, 0), |(n, t), e| (n + 1, t + (e.source == "tap") as usize));
     Ok(BpmStoreStats {
         path: path.to_string_lossy().to_string(),
-        entries: table.map(|t| t.len()).unwrap_or(0),
-        tapped: table
-            .map(|t| t.values().filter(|e| e.source == "tap").count())
-            .unwrap_or(0),
+        entries,
+        tapped,
         exists: path.exists(),
     })
 }
@@ -1989,7 +2213,11 @@ fn track_bpm(app: AppHandle, id: i64) -> Result<Option<TrackBpm>, String> {
             |r| Ok((r.get(0)?, r.get::<_, Option<f64>>(1)?)),
         )
         .map_err(|e| e.to_string())?;
-    let root = read_music_root(&app);
+    // The store keys BPM by source: find the one this track lives under.
+    let sources = library_sources_for(&app);
+    let (root_name, root) = source_for_path(&sources, &path)
+        .map(|s| (s.name.clone(), s.path.clone()))
+        .unwrap_or_else(|| (BPM_ROOT_NAME.to_string(), read_music_root(&app)));
 
     // The suite store is consulted BEFORE this DB's own cache, because a
     // human-asserted value (nsmpl's bar-derived BPM, or a tap) outranks
@@ -1999,7 +2227,7 @@ fn track_bpm(app: AppHandle, id: i64) -> Result<Option<TrackBpm>, String> {
     // nplay would keep showing aubio's guess for a track the user had
     // hand-corrected in nsmpl, until the next full rescan. The write side alone
     // does not make the round trip work.
-    let stored = bpm_store_entry(&root, &path);
+    let stored = bpm_store_entry(&root_name, &root, &path);
     if let Some(e) = &stored {
         if e.source != SOURCE_DETECTED {
             // Fold it into the cache so the rest of the app agrees.
@@ -2030,7 +2258,7 @@ fn track_bpm(app: AppHandle, id: i64) -> Result<Option<TrackBpm>, String> {
     let _ = conn.execute("UPDATE tracks SET bpm = ?1 WHERE id = ?2", params![bpm, id]);
     // Durable copy. Best-effort: if the shared dir is unwritable we still have
     // the DB cache, and playback must not care.
-    let _ = bpm_store_put_many(&root, &[(path, bpm, SOURCE_DETECTED)]);
+    let _ = bpm_store_put_many(&root_name, &root, &[(path, bpm, SOURCE_DETECTED)]);
     Ok(Some(TrackBpm {
         bpm,
         source: SOURCE_DETECTED.to_string(),
@@ -2744,6 +2972,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_config,
             set_music_root,
+            library_sources,
             scan_library,
             list_albums,
             list_album_tracks,
@@ -2808,5 +3037,54 @@ mod tests {
         assert!(bpm_may_overwrite("bars", "tap"));
         assert!(bpm_may_overwrite("tap", "bars"));
         assert!(bpm_may_overwrite("tap", "tap"));
+    }
+}
+
+#[cfg(test)]
+mod library_source_tests {
+    use super::*;
+
+    fn m(json: &str) -> SuiteRootsManifest {
+        serde_json::from_str(json).unwrap()
+    }
+
+    const LIVE: &str = r#"{"version":1,"roots":{
+        "music":       {"type":"source","paths":["/data/music"]},
+        "music_clips": {"type":"output","paths":["/data/music_clips"],"mirrorOf":"music"},
+        "music_mixes": {"type":"source","paths":["/data/music_mixes"],"collection":"Mixes"}
+    }}"#;
+
+    #[test]
+    fn main_first_then_other_sources_never_outputs() {
+        let s = library_sources_from("/data/music", &m(LIVE));
+        let got: Vec<(&str, &str, bool)> =
+            s.iter().map(|x| (x.name.as_str(), x.path.as_str(), x.primary)).collect();
+        assert_eq!(got, vec![("music", "/data/music", true), ("music_mixes", "/data/music_mixes", false)]);
+    }
+
+    #[test]
+    fn no_roots_json_is_the_main_library_alone() {
+        let s = library_sources_from("/media/x", &SuiteRootsManifest::default());
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].name, "music");
+        assert!(s[0].primary);
+    }
+
+    #[test]
+    fn a_nested_source_is_not_walked_twice() {
+        let s = library_sources_from(
+            "/data/music",
+            &m(r#"{"roots":{"inner":{"type":"source","paths":["/data/music/Live"]}}}"#),
+        );
+        assert_eq!(s.len(), 1);
+    }
+
+    #[test]
+    fn paths_resolve_to_their_source_component_wise() {
+        let s = library_sources_from("/data/music", &m(LIVE));
+        let at = |p: &str| source_for_path(&s, p).map(|x| x.name.as_str());
+        assert_eq!(at("/data/music_mixes/SDEM/AMKS_live/a.mp3"), Some("music_mixes"));
+        assert_eq!(at("/data/music/SDEM/Vortices/a.flac"), Some("music"));
+        assert_eq!(at("/elsewhere/a.flac"), None);
     }
 }

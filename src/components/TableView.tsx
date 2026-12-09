@@ -78,11 +78,14 @@ const khz = (sr: number | null) =>
 
 export function TableView({
   reloadKey,
+  source = "",
   currentTrackId,
   onPlay,
 }: {
   /** Bump to reload after a scan. */
   reloadKey: number;
+  /** Only tracks from this library source; "" for all. */
+  source?: string;
   currentTrackId: number | null;
   /** Play the (sorted) list starting at the double-clicked row. */
   onPlay: (tracks: Track[], startIndex: number) => void;
@@ -108,12 +111,13 @@ export function TableView({
   // Substring filter over artist / album / title, applied before sort.
   const filtered = useMemo(() => {
     const q = searchKey(filter.trim());
-    if (!q) return rows;
-    return rows.filter(
+    const bySource = source ? rows.filter((t) => t.source === source) : rows;
+    if (!q) return bySource;
+    return bySource.filter(
       (t) =>
         matches(t.title, q) || matches(t.artist, q) || matches(t.album, q),
     );
-  }, [rows, filter]);
+  }, [rows, filter, source]);
 
   const sorted = useMemo(() => {
     const numeric = !!COLUMNS.find((c) => c.key === sortKey)?.numeric || sortKey === "playable";

@@ -79,6 +79,8 @@ import {
   type LibraryStats,
   type ScanProgress,
   type Track,
+  librarySources,
+  type LibrarySource,
 } from "./lib/tauri";
 import { buildXspf, parseXspf, type XspfItem } from "./lib/xspf";
 import { VersionChip } from "./components/VersionChip";
@@ -281,6 +283,25 @@ export default function App() {
   // catalogue export, so the list is empty until that manifest exists.
   const [labelFilter, setLabelFilter] = useState("");
   const [labels, setLabels] = useState<LabelCount[]>([]);
+  // Library sources (roots.json). One library, with a filter by source; the
+  // control shows only when there is more than one.
+  const [sources, setSources] = useState<LibrarySource[]>([]);
+  const [sourceFilter, setSourceFilter] = useState<string>(
+    () => localStorage.getItem("nplay.source") ?? "",
+  );
+  useEffect(() => {
+    localStorage.setItem("nplay.source", sourceFilter);
+  }, [sourceFilter]);
+  // A remembered source that roots.json no longer has would hide everything.
+  useEffect(() => {
+    if (sources.length && sourceFilter && !sources.some((s) => s.name === sourceFilter)) {
+      setSourceFilter("");
+    }
+  }, [sources, sourceFilter]);
+  const shownAlbums = useMemo(
+    () => (sourceFilter ? albums.filter((a) => a.source === sourceFilter) : albums),
+    [albums, sourceFilter],
+  );
   // Home is the opening screen: always expanded at launch, whatever it was
   // left as. Its collapse state lives for the session only.
   const [homeCollapsed, setHomeCollapsed] = useState(false);
@@ -412,6 +433,9 @@ export default function App() {
       await refreshCatalogue().catch(() => 0);
       setLoadPhase("loading library…");
       setAlbums(await listAlbums());
+      librarySources()
+        .then(setSources)
+        .catch(() => setSources([]));
       setLibVersion((v) => v + 1);
       libraryStats()
         .then(setStats)
@@ -1142,6 +1166,34 @@ export default function App() {
           {/* Library search: filters Home and the Collection, so it only shows
               with the panels. The table and current views have their own
               surfaces. */}
+          {/* Library source: shown only with more than one (roots.json).
+              Filters Home, the Collection and the table alike. */}
+          {(view === "library" || view === "table") && sources.length > 1 && (
+            <div className="inline-flex shrink-0" role="group" aria-label="Library source">
+              {[null, ...sources].map((s) => {
+                const on = (s?.name ?? "") === sourceFilter;
+                return (
+                  <button
+                    key={s?.name ?? ""}
+                    onClick={() => setSourceFilter(s?.name ?? "")}
+                    aria-pressed={on}
+                    title={
+                      s
+                        ? `${s.path}${s.exists ? "" : " — not found (a drive not mounted?)"}`
+                        : "Every library source"
+                    }
+                    className={cn(
+                      "px-2 py-1 text-[11px] transition-colors",
+                      on ? "bg-accent/20 text-accent" : "bg-surface/60 text-muted hover:text-fg/80",
+                      s && !s.exists && "text-warn",
+                    )}
+                  >
+                    {s ? s.name : "All"}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {view === "library" && (
             <div className="relative flex-1 min-w-0 max-w-[14rem]">
               <Search
@@ -1339,6 +1391,7 @@ export default function App() {
         <div className="flex-1 min-h-0 p-4">
           <TableView
             reloadKey={libVersion}
+            source={sourceFilter}
             currentTrackId={current?.id ?? null}
             onPlay={play}
           />
@@ -1370,7 +1423,7 @@ export default function App() {
             </div>
           ) : (
             <HomeGrid
-              albums={albums}
+              albums={shownAlbums}
               filter={filter}
               onPlay={play}
               onAddToPlaylist={addToPlaylist}
@@ -1476,7 +1529,7 @@ export default function App() {
                 </div>
               ) : (
                 <LibraryTree
-                  albums={albums}
+                  albums={shownAlbums}
                   currentTrackId={current?.id ?? null}
                   onPlay={play}
                   onAddToPlaylist={addToPlaylist}

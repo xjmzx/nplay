@@ -16,6 +16,22 @@ export interface Album {
   /** Record label, joined from ndisc's catalogue export by folder. Null when
    *  the album isn't in ndisc's catalogue or has no label there. */
   label: string | null;
+  /** The library source it was scanned from: `music` for the main library, or
+   *  a roots.json name such as `music_mixes`. */
+  source: string;
+}
+
+/** A library folder nplay scans: the main library, then every other
+ *  `type: "source"` root in the suite's roots.json. */
+export interface LibrarySource {
+  name: string;
+  path: string;
+  primary: boolean;
+  exists: boolean;
+}
+
+export async function librarySources(): Promise<LibrarySource[]> {
+  return invoke<LibrarySource[]>("library_sources");
 }
 
 /** A label present in the library, with how many albums carry it. */
@@ -68,12 +84,18 @@ export interface FlatTrack extends Track {
   artist: string;
   album: string;
   year: number | null;
+  /** Its album's library source. */
+  source: string;
 }
 
 export interface ScanSummary {
   albums: number;
   tracks: number;
   videos: number;
+  /** Sources scanned. */
+  scanned: string[];
+  /** Sources whose folder wasn't there: not scanned, their albums kept. */
+  missing: string[];
 }
 
 export interface ScanProgress {
@@ -129,6 +151,8 @@ export interface ProblemFile {
 
 export interface LibraryHealth {
   lastScannedAt: number | null;
+  /** Sources whose folder isn't there: not walked, and not reported stale. */
+  missingSources: string[];
   indexedTracks: number;
   /** Media files on disk under the music root, right now. */
   onDisk: number;

@@ -176,6 +176,14 @@ export function Health({
               />
             </div>
 
+            {(health?.missingSources.length ?? 0) > 0 && (
+              <p className="mt-2 text-warn">
+                Not found: {health!.missingSources.join(", ")} (a drive not
+                mounted?). Its albums stay listed but won't play, and a rescan
+                leaves them as they are.
+              </p>
+            )}
+
             {drift > 0 ? (
               <div className="mt-2 border border-warn/40 bg-warn/10 p-2.5">
                 <p className="text-warn font-medium">

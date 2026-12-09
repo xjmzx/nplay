@@ -5,6 +5,27 @@ siblings (ndisc / ndisc.view / glmps), nplay is a local player and **not** a
 participant in the ndisc Nostr wire contract, so it tracks a single axis: this
 app's own semver, below.
 
+## Unreleased
+
+### Added — more than one library folder
+
+nplay now plays every library folder in the suite's
+`~/.config/ndisc-suite/roots.json`, not only the music folder. The scan walks
+the music folder and each other `type: "source"` folder (such as
+`music_mixes`) into the same library, and every album remembers which folder it
+came from. Without `roots.json`, nothing changes.
+
+When there's more than one folder, the header gets a source filter
+(All · music · music_mixes …) beside the search. It narrows Home, the
+Collection and the table alike, and is remembered between launches.
+
+A folder that isn't there (an unmounted drive) is skipped by the scan, and its
+albums stay listed as they were rather than disappearing. Library health says
+which folder is missing and doesn't count its files as gone from disk.
+
+BPM for a track in another folder is stored under that folder's name in the
+shared `bpm.json`, the same `(folder, path inside it)` key nsmpl uses.
+
 ## 0.4.0 — 2026-12-02
 
 ### Added — panel buttons in the header
