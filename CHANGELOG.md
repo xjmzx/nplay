@@ -5,6 +5,15 @@ siblings (ndisc / ndisc.view / glmps), nplay is a local player and **not** a
 participant in the ndisc Nostr wire contract, so it tracks a single axis: this
 app's own semver, below.
 
+## Unreleased
+
+### Added — a dot per source
+
+A release in ndisc can now have up to five sources. Home's cover marks draw one
+dot per source, in order, read from `cover-marks.json` version 2. Small covers
+show the first two and a "+n", as on ndisc's cover wall. A version-1 file still
+draws its single dot.
+
 ## 0.6.0 — 2026-12-09
 
 ### Added — ndisc's cover marks on Home

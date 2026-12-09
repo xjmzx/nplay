@@ -34,6 +34,9 @@ export interface CoverMark {
   have: string;
   source: string;
   genres: string[];
+  /** One dot per source, in order (cover-marks.json version 2). Absent in a
+   *  version-1 file, where `color`/`partial` are the only dot. */
+  sources?: { name: string | null; color: string | null; partial: boolean }[];
 }
 
 /** A library folder nplay scans: the main library, then every other

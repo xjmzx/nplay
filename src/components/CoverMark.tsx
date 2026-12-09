@@ -82,12 +82,35 @@ export function MarkChip({ mark, size }: { mark: Mark; size: HomeSize }) {
     >
       <MediumGlyph physical={mark.physical} size={px} />
       {size === "lg" && (mark.physical ? "physical" : "digital")}
-      <span
-        className={cn("inline-flex shrink-0", !mark.color && "text-muted")}
-        style={mark.color ? { color: mark.color } : undefined}
-      >
-        <Dot size={px} partial={mark.partial} />
-      </span>
+      <SourceDots mark={mark} size={px} max={sm ? 2 : 5} />
+    </span>
+  );
+}
+
+/** One dot per source, in order (a release can have up to five); past `max`, a
+ *  small "+n". A version-1 mark has just the one. */
+function SourceDots({ mark, size, max }: { mark: Mark; size: number; max: number }) {
+  const dots = mark.sources?.length
+    ? mark.sources
+    : [{ name: null, color: mark.color, partial: mark.partial }];
+  const shown = dots.slice(0, max);
+  const more = dots.length - shown.length;
+  return (
+    <span className="inline-flex items-center shrink-0" style={{ gap: Math.max(1, size / 4) }}>
+      {shown.map((d, i) => (
+        <span
+          key={i}
+          className={cn("inline-flex shrink-0", !d.color && "text-muted")}
+          style={d.color ? { color: d.color } : undefined}
+        >
+          <Dot size={size} partial={d.partial} />
+        </span>
+      ))}
+      {more > 0 && (
+        <span className="text-muted leading-none" style={{ fontSize: Math.max(7, size + 1) }}>
+          +{more}
+        </span>
+      )}
     </span>
   );
 }
