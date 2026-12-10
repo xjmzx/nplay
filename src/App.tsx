@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
+  Activity,
   AudioLines,
+  Image as ImageIcon,
+  X,
   CalendarClock,
   ChevronDown,
   Film,
@@ -33,7 +36,7 @@ import { CurrentView } from "./components/CurrentView";
 import { LibraryTree, recentSince, type SortKey } from "./components/LibraryTree";
 import { HomeGrid } from "./components/HomeGrid";
 import {
-  HomeSizeToggle,
+  HOME_SIZES,
   readHomeSize,
   saveHomeSize,
   type HomeSize,
@@ -218,6 +221,16 @@ function derivePlaylistView(
 }
 
 /** A boolean persisted to localStorage (panel collapse states). */
+type PanelId = "home" | "collection" | "playlist" | "nowplaying";
+const PANEL_ICON = {
+  home: LayoutGrid,
+  collection: ListMusic,
+  playlist: ListPlus,
+  nowplaying: Music,
+} as const;
+// Which open panels keep their place as the window narrows, first to last.
+const PANEL_PRIORITY: PanelId[] = ["home", "collection", "nowplaying", "playlist"];
+
 function usePersistedBool(key: string, def = false) {
   const [v, setV] = useState(() => {
     const s = localStorage.getItem(key);
@@ -311,6 +324,20 @@ export default function App() {
   const [colCollapsed, setColCollapsed] = usePersistedBool("nplay.col.collapsed");
   const [plCollapsed, setPlCollapsed] = usePersistedBool("nplay.playlist.collapsed");
   const [npCollapsed, setNpCollapsed] = usePersistedBool("nplay.nowplaying.collapsed");
+  // The panel last opened from the header: first in line when space is short.
+  const [lastOpened, setLastOpened] = useState<PanelId | null>(null);
+  // Pinned overlays for when Now playing is off screen: the cover (or video),
+  // lyrics, and the spectrum. They stay up until closed.
+  const [ovCover, setOvCover] = usePersistedBool("nplay.overlay.cover");
+  const [ovLyrics, setOvLyrics] = usePersistedBool("nplay.overlay.lyrics");
+  const [ovSpectrum, setOvSpectrum] = usePersistedBool("nplay.overlay.spectrum");
+  // Window width in CSS px, which decides how many panels fit.
+  const [mainWidth, setMainWidth] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const on = () => setMainWidth(window.innerWidth);
+    window.addEventListener("resize", on);
+    return () => window.removeEventListener("resize", on);
+  }, []);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -396,6 +423,7 @@ export default function App() {
   const startLyricsEdit = () => {
     if (!current) return;
     setLyricsEdit({ path: current.path, title: current.title, initial: lyrics?.text ?? "" });
+    setOvLyrics(true);
   };
   const saveLyricsEdit = async (text: string) => {
     if (!lyricsEdit) return;
@@ -1015,17 +1043,6 @@ export default function App() {
     playlist.length > 0 &&
     (index < 0 || repeat === "all" || shuffle || index < playlist.length - 1);
 
-  // Idle (nothing loaded — including at launch) runs the same gentle loop as a
-  // playing mp4: in both cases there is no rodio signal to read, so the panel
-  // idles rather than sitting dead. Paused holds the last frame.
-  const spectrumMode: SpectrumMode = !current
-    ? "idle"
-    : !isPlaying || npCollapsed
-      ? "hold"
-      : currentIsPlayableVideo
-        ? "idle"
-        : "live";
-
   // Header master-transport button — matches ndisc.smpl's MasterStrip
   // styling (h-8 square, surface fill, accent glyph) for suite consistency.
   const hdrBtn =
@@ -1033,6 +1050,14 @@ export default function App() {
     "flex items-center justify-center shrink-0 disabled:opacity-40 disabled:hover:bg-surface";
   // Mode-toggle variant: same footprint, but tinted when active and muted
   // when off (it's a state indicator, not a one-shot action).
+  // Bottom-bar overlay toggles: a smaller modeBtn.
+  const ovBtn = (on: boolean) =>
+    cn(
+      "h-7 w-7 flex items-center justify-center shrink-0 transition-colors",
+      on
+        ? "bg-accent/20 text-accent hover:bg-accent/25"
+        : "bg-surface text-muted hover:text-fg/80 hover:bg-accent/10",
+    );
   const modeBtn = (on: boolean) =>
     cn(
       "h-8 w-8 flex items-center justify-center shrink-0 transition-colors",
@@ -1041,161 +1066,249 @@ export default function App() {
         : "bg-surface text-muted hover:text-fg/80 hover:bg-accent/10",
     );
 
-  // The four panels, opened and closed from the header's buttons (and closed
-  // from their own header bars). A closed panel takes no width: the header
-  // buttons are the way back. Collection + Playlist are equal width. The
-  // weights are whole numbers because a lone track under 1fr (Now playing on
-  // its own) would fill only that fraction of the row.
-  const panels = [
-    {
-      title: "Home",
-      Icon: LayoutGrid,
-      open: !homeCollapsed,
-      setCollapsed: setHomeCollapsed,
-      col: "minmax(0, 115fr)",
-    },
-    {
-      title: "Collection",
-      Icon: ListMusic,
-      open: !colCollapsed,
-      setCollapsed: setColCollapsed,
-      col: "minmax(0, 100fr)",
-    },
-    {
-      title: "Playlist",
-      Icon: ListPlus,
-      open: !plCollapsed,
-      setCollapsed: setPlCollapsed,
-      col: "minmax(0, 100fr)",
-    },
-    {
-      title: "Now playing",
-      Icon: Music,
-      open: !npCollapsed,
-      setCollapsed: setNpCollapsed,
-      col: "minmax(300px, 78fr)",
-    },
+  // The four panels, opened and closed from the header's buttons. A panel is
+  // *open* (your choice, remembered) and *shown* (open, and the window has room
+  // for it). When the window narrows, open panels drop out in priority order —
+  // Playlist first, then Now playing, then Collection; Home stays — and come
+  // back as it widens, so a narrow moment never rewrites your choices. The
+  // panel you last opened jumps the queue, which turns a click on a panel that
+  // doesn't fit into a swap. `min` is a width (CSS px) below which a panel is
+  // not worth showing; `col` weights are whole numbers because a lone track
+  // under 1fr would fill only that fraction of the row.
+  const panels: {
+    id: PanelId;
+    title: string;
+    open: boolean;
+    setCollapsed: (v: boolean) => void;
+    col: string;
+    min: number;
+  }[] = [
+    { id: "home", title: "Home", open: !homeCollapsed, setCollapsed: setHomeCollapsed, col: "minmax(0, 115fr)", min: 330 },
+    { id: "collection", title: "Collection", open: !colCollapsed, setCollapsed: setColCollapsed, col: "minmax(0, 100fr)", min: 300 },
+    { id: "playlist", title: "Playlist", open: !plCollapsed, setCollapsed: setPlCollapsed, col: "minmax(0, 100fr)", min: 280 },
+    { id: "nowplaying", title: "Now playing", open: !npCollapsed, setCollapsed: setNpCollapsed, col: "minmax(280px, 78fr)", min: 290 },
   ];
-  const openPanels = panels.filter((p) => p.open);
-  // The last open panel can't be closed, so the screen is never empty.
-  const onlyOnePanel = openPanels.length === 1;
-  const mainCols = openPanels.map((p) => p.col).join(" ");
+  const shownIds = useMemo(() => {
+    const byId = new Map(panels.map((p) => [p.id, p]));
+    const order = [lastOpened, ...PANEL_PRIORITY.filter((id) => id !== lastOpened)].filter(
+      (id): id is PanelId => !!id && !!byId.get(id)?.open,
+    );
+    // Main area: p-4 each side, gap-4 between panels.
+    const room = mainWidth - 32;
+    const shown = new Set<PanelId>();
+    let used = 0;
+    for (const id of order) {
+      const need = byId.get(id)!.min + (shown.size ? 16 : 0);
+      if (shown.size && used + need > room) continue;
+      shown.add(id);
+      used += need;
+    }
+    return shown;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mainWidth, lastOpened, homeCollapsed, colCollapsed, plCollapsed, npCollapsed]);
+  const library = view === "library";
+  const isShown = (id: PanelId) => library && shownIds.has(id);
+  const shownPanels = panels.filter((p) => shownIds.has(p.id));
+  // The last panel on screen can't be closed, so the screen is never empty.
+  const onlyOnePanel = shownPanels.length === 1;
+  const mainCols = shownPanels.map((p) => p.col).join(" ");
+  // A click on a panel button: lit (shown) closes it; unlit opens it — or,
+  // if it was open but squeezed out, brings it back in place of another.
+  const togglePanel = (p: (typeof panels)[number]) => {
+    if (isShown(p.id)) {
+      if (!onlyOnePanel) p.setCollapsed(true);
+      return;
+    }
+    setView("library");
+    p.setCollapsed(false);
+    setLastOpened(p.id);
+  };
+  const npShown = isShown("nowplaying");
+  // Off screen, Now playing's parts float over the panels as pinned overlays.
+  const stageFloating = library && !npShown && (ovCover || ovLyrics || ovSpectrum);
+  const stageVisible = npShown || stageFloating;
+
+  // Idle (nothing loaded — including at launch) runs the same gentle loop as a
+  // playing mp4: in both cases there is no rodio signal to read, so the panel
+  // idles rather than sitting dead. Paused holds the last frame.
+  const spectrumMode: SpectrumMode = !current
+    ? "idle"
+    : !isPlaying || !stageVisible
+      ? "hold"
+      : currentIsPlayableVideo
+        ? "idle"
+        : "live";
+
 
   const albumCount = albums.length;
 
   return (
     <div className="h-full flex flex-col bg-bg text-fg">
-      {/* Header — suite top-bar grammar (SUITE.md § Top-bar grammar): rounded
-          panel card, three-column grid [ title + folder | transport | scan +
-          view-switch ]. The m-4/mb-0 sits the card in the same p-4 rhythm as
-          the main content below it.
-
-          Below 1400px that doesn't fit on one line, so the panel buttons,
-          search and transport take a second row. The left zone dissolves
-          (`contents`) so its two halves can sit in different rows. The last
-          column is the transport's width, and the scan + view-switch zone
-          above spans past it, so it doesn't squeeze the search. */}
+      {/* Header — every control lives here (the bottom bar keeps only seek
+          and volume). Left: theme glyph + version chip, the panel buttons
+          (Home is three: one per cover size), the collection pills, search.
+          Centre: transport. Right: scan + health, then the view switch.
+          One row from 1200px, centred on the transport; narrower, it wraps. */}
       <header
-        className="m-4 mb-0 shrink-0 rounded-lg bg-panel shadow-md grid items-center gap-x-4 gap-y-2 px-4 py-3
-                   grid-cols-[minmax(0,1fr)_auto_13.25rem] min-[1400px]:grid-cols-[1fr_auto_1fr]"
+        className="relative m-4 mb-0 shrink-0 rounded-lg bg-panel shadow-md px-4 py-3
+                   flex flex-wrap items-center gap-x-4 gap-y-2
+                   min-[1200px]:grid min-[1200px]:grid-cols-[1fr_auto_1fr]"
       >
-        <div className="contents min-[1400px]:flex items-center gap-3 min-w-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <h1 className="text-2xl font-bold tracking-tight leading-none shrink-0">
-            <button
-              type="button"
-              onClick={() =>
-                setTheme((t) =>
-                  t === "fizx" ? "upleb" : t === "upleb" ? "mono" : "fizx",
-                )
-              }
-              title={
-                theme === "fizx"
-                  ? "Theme: fizx.uk — click to switch to upleb.uk"
-                  : theme === "upleb"
-                    ? "Theme: upleb.uk — click to switch to monochrome"
-                    : "Theme: monochrome — click to switch to fizx.uk"
-              }
-              aria-label="Switch colour theme"
-              className="cursor-pointer transition-opacity hover:opacity-70"
-            >
-              <span className="text-accent">n</span>
-              <span className="text-mauve">play</span>
-            </button>
-          </h1>
-          {appVersion && <VersionChip version={appVersion} />}
+        {/* No min-w-0: the group keeps its content width, so a narrow window
+            wraps the transport onto a second row instead of overlapping it. */}
+        <div className="flex items-center gap-3 flex-1">
+          {/* Theme switch: [n], drawn in the theme's own colour. */}
           <button
-            onClick={chooseRoot}
-            title="Choose music folder"
-            className="flex items-center gap-1.5 min-w-0 text-[12px] text-fg/70 hover:text-fg transition-colors"
+            type="button"
+            onClick={() =>
+              setTheme((t) => (t === "fizx" ? "upleb" : t === "upleb" ? "mono" : "fizx"))
+            }
+            title={
+              theme === "fizx"
+                ? "Theme: fizx — click for upleb"
+                : theme === "upleb"
+                  ? "Theme: upleb — click for monochrome"
+                  : "Theme: monochrome — click for fizx"
+            }
+            aria-label="Switch colour theme"
+            className="h-8 shrink-0 px-1 font-mono text-lg font-bold leading-none text-accent
+                       transition-opacity hover:opacity-70"
           >
-            <FolderOpen size={14} className="shrink-0" />
-            <span className="truncate max-w-[280px]">{musicRoot || "…"}</span>
+            <span className="text-muted">[</span>n<span className="text-muted">]</span>
           </button>
-        </div>
-        <div className="order-3 col-span-2 min-[1400px]:order-none flex-1 flex items-center gap-3 min-w-0">
-          {/* Panel buttons: lit = open and on screen. From the table or feed
-              view, a button goes back to the panels with that one open. */}
+          {appVersion && (
+            <VersionChip
+              version={appVersion}
+              extra={
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-mono text-fg/80" title={musicRoot}>
+                      {musicRoot || "…"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={chooseRoot}
+                      className="inline-flex items-center gap-1 shrink-0 hover:text-fg transition-colors"
+                    >
+                      <FolderOpen size={11} /> Music folder
+                    </button>
+                  </div>
+                  <p>stack: Tauri 2 + React + TS + Tailwind + SQLite</p>
+                  {dbPath && (
+                    <p className="truncate" title={dbPath}>
+                      db <span className="font-mono text-mauve">{dbPath}</span>
+                    </p>
+                  )}
+                </>
+              }
+            />
+          )}
+
+          {/* Panel buttons: lit = on screen. Home is three buttons, one per
+              cover size; the lit size closes Home, another switches to it. */}
           <div className="inline-flex gap-1 shrink-0" role="group" aria-label="Panels">
-            {panels.map(({ title, Icon, open, setCollapsed }) => {
-              const showing = open && view === "library";
-              const locked = showing && onlyOnePanel;
+            {HOME_SIZES.map(({ v, label, icon }) => {
+              const home = panels[0];
+              const on = isShown("home") && homeSize === v;
+              const locked = on && onlyOnePanel;
               return (
                 <button
-                  key={title}
+                  key={v}
                   onClick={() => {
-                    if (locked) return;
-                    setView("library");
-                    setCollapsed(showing);
+                    if (on) {
+                      togglePanel(home);
+                      return;
+                    }
+                    setHomeSize(v);
+                    if (!isShown("home")) togglePanel(home);
                   }}
+                  title={locked ? `Home — ${label.toLowerCase()} (the only panel open)` : `Home — ${label.toLowerCase()}`}
+                  aria-label={`Home, ${label.toLowerCase()}`}
+                  aria-pressed={on}
+                  className={cn(modeBtn(on), locked && "cursor-default")}
+                >
+                  {icon}
+                </button>
+              );
+            })}
+            <span className="w-px h-8 bg-surface mx-0.5" aria-hidden="true" />
+            {panels.slice(1).map((p) => {
+              const Icon = PANEL_ICON[p.id];
+              const on = isShown(p.id);
+              const locked = on && onlyOnePanel;
+              return (
+                <button
+                  key={p.id}
+                  onClick={() => togglePanel(p)}
                   title={
                     locked
-                      ? `${title} (the only panel open)`
-                      : `${showing ? "Close" : "Open"} ${title}`
+                      ? `${p.title} (the only panel open)`
+                      : on
+                        ? `Close ${p.title}`
+                        : p.open && library
+                          ? `${p.title} — no room; click to bring it in`
+                          : `Open ${p.title}`
                   }
-                  aria-label={title}
-                  aria-pressed={showing}
-                  aria-disabled={locked}
-                  className={cn(modeBtn(showing), locked && "cursor-default")}
+                  aria-label={p.title}
+                  aria-pressed={on}
+                  className={cn(modeBtn(on), locked && "cursor-default")}
                 >
                   <Icon size={14} />
                 </button>
               );
             })}
           </div>
-          {/* Library search: filters Home and the Collection, so it only shows
-              with the panels. The table and current views have their own
-              surfaces. */}
-          {/* Library source: shown only with more than one (roots.json).
-              Filters Home, the Collection and the table alike. */}
-          {(view === "library" || view === "table") && sources.length > 1 && (
-            <div className="inline-flex shrink-0" role="group" aria-label="Library source">
-              {[null, ...sources].map((s) => {
-                const on = (s?.name ?? "") === sourceFilter;
+
+          {/* Collections (roots.json): a 2×5 pack of pills, more columns if
+              there are more. Outline = empty slot, dim = a collection out of
+              view, bright = in view. Click one to show only it; click the lone
+              bright one again for all. Names on hover. */}
+          {(library || view === "table") && sources.length > 0 && (
+            <div
+              className="grid grid-rows-2 grid-flow-col gap-1 shrink-0"
+              role="group"
+              aria-label="Collections"
+            >
+              {Array.from(
+                { length: Math.max(10, sources.length + (sources.length % 2)) },
+                (_, i) => sources[i] ?? null,
+              ).map((s, i) => {
+                if (!s)
+                  return (
+                    <span
+                      key={`empty-${i}`}
+                      className="w-5 h-2.5 rounded-full border border-surfaceHover"
+                      aria-hidden="true"
+                    />
+                  );
+                const selected = sourceFilter === s.name;
+                const inView = !sourceFilter || selected;
                 return (
                   <button
-                    key={s?.name ?? ""}
-                    onClick={() => setSourceFilter(s?.name ?? "")}
-                    aria-pressed={on}
-                    title={
-                      s
-                        ? `${s.path}${s.exists ? "" : " — not found (a drive not mounted?)"}`
-                        : "Every library source"
-                    }
+                    key={s.name}
+                    onClick={() => setSourceFilter(selected ? "" : s.name)}
+                    aria-pressed={selected}
+                    aria-label={`Collection ${s.name}`}
+                    title={`${s.name} — ${s.path}${
+                      s.exists ? "" : " (not found — a drive not mounted?)"
+                    }${selected ? "\nClick to show every collection" : ""}`}
                     className={cn(
-                      "px-2 py-1 text-[11px] transition-colors",
-                      on ? "bg-accent/20 text-accent" : "bg-surface/60 text-muted hover:text-fg/80",
-                      s && !s.exists && "text-warn",
+                      "w-5 h-2.5 rounded-full transition-colors",
+                      !s.exists
+                        ? "bg-warn/60 hover:bg-warn"
+                        : inView
+                          ? "bg-fg hover:bg-fg/80"
+                          : "bg-fg/25 hover:bg-fg/50",
                     )}
-                  >
-                    {s ? s.name : "All"}
-                  </button>
+                  />
                 );
               })}
             </div>
           )}
-          {view === "library" && (
-            <div className="relative flex-1 min-w-0 max-w-[14rem]">
+
+          {/* Library search: filters Home and the Collection. */}
+          {library && (
+            <div className="relative flex-1 min-w-[6rem] max-w-[14rem]">
               <Search
                 size={13}
                 className="absolute left-2 top-1/2 -translate-y-1/2 text-fg/55 pointer-events-none"
@@ -1205,15 +1318,14 @@ export default function App() {
                 onChange={(e) => setFilter(e.target.value)}
                 placeholder="Search library…"
                 aria-label="Search the collection"
-                className="w-full min-w-0 pl-7 pr-2 py-1 bg-surface text-fg text-[12px] placeholder:text-muted focus:outline-none focus:ring-1 focus:ring-accent/40"
+                className="w-full min-w-0 h-8 pl-7 pr-2 bg-surface text-fg text-[12px] placeholder:text-muted focus:outline-none focus:ring-1 focus:ring-accent/40"
               />
             </div>
           )}
         </div>
-        </div>
 
         {/* Master transport — mirrors the bottom bar; matches smpl's header. */}
-        <div className="order-4 min-[1400px]:order-none inline-flex gap-1 justify-self-end min-[1400px]:justify-self-center">
+        <div className="inline-flex gap-1 shrink-0 min-[1200px]:justify-self-center">
           <button
             onClick={toggleShuffle}
             title={shuffle ? "Shuffle: on" : "Shuffle: off"}
@@ -1281,86 +1393,50 @@ export default function App() {
           </button>
         </div>
 
-        <div className="order-2 col-span-2 min-[1400px]:order-none min-[1400px]:col-span-1 flex items-center gap-3 shrink-0 justify-self-end">
-          {/* Scan feedback: status text on top, the progress bar stacked
-              directly beneath it at the same width — so the meter costs no
-              horizontal room at rest (it's a thin muted line under the text,
-              well inside the header's row height).
-
-              Fixed min-width, right-aligned: the narration text changes width
-              on every progress tick, and in a 1fr grid track that would tug the
-              whole header (transport included) sideways many times a second.
-              Reserving one stable width kills the reflow — text grows leftward
-              into the slack, the Scan button never moves. */}
-          <div className="min-w-[14rem] min-[1400px]:min-w-[19rem] flex flex-col gap-1">
-          <div className="flex justify-end">
-          {scanning ? (
-            <span className="text-[12px] text-accent whitespace-nowrap font-mono tabular-nums">
+        <div className="flex items-center gap-1 shrink-0 ml-auto justify-self-end">
+          {scanning && (
+            <span className="w-44 truncate text-right text-[11px] text-accent font-mono tabular-nums mr-1">
               {scanStatusText(progress)}
             </span>
-          ) : (
-          <button
-            onClick={() => setHealthOpen(true)}
-            title="Library health — index vs disk, and what can't be played"
-            className="text-[12px] text-fg/70 whitespace-nowrap text-right hover:text-fg
-                       transition-colors"
-          >
-            {albumCount} albums
-            {stats ? ` · ${stats.tracks} tracks` : ""}
-            {/* Auburn only while something is UNacknowledged. Acknowledging is
-                the user saying "I know, I'm living with it" — the count stays
-                (the fact hasn't gone away) but it stops shouting. */}
-            {stats && stats.unplayable > 0 ? (
-              <span
-                className={
-                  stats.unplayableUnacked > 0 ? "text-auburn" : "text-fg/50"
-                }
-              >
-                {" · "}
-                {stats.unplayable} unplayable
-                {stats.unplayableUnacked === 0 ? " (acknowledged)" : ""}
-              </span>
-            ) : null}
-            {lastScannedAt != null ? (
-              <span className="text-fg/50">
-                {" · "}
-                scanned {fmtAgo(lastScannedAt)}
-              </span>
-            ) : null}
-          </button>
           )}
-          </div>
-          {/* Meter stacked under the status line at the same width. */}
-          <ScanProgressBar progress={progress} active={scanning} />
-          </div>
           <button
             onClick={doScan}
             disabled={scanning}
+            title={
+              scanning
+                ? "Scanning…"
+                : `Scan the library — ${albumCount} albums${stats ? ` · ${stats.tracks} tracks` : ""}${
+                    lastScannedAt != null ? ` · scanned ${fmtAgo(lastScannedAt)}` : ""
+                  }`
+            }
+            aria-label="Scan library"
+            className={cn(hdrBtn, scanning && "bg-surfaceHover")}
+          >
+            {scanning ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+          </button>
+          {/* Health: index vs disk, and what can't be played. Auburn only
+              while something is unacknowledged. */}
+          <button
+            onClick={() => setHealthOpen(true)}
+            title={`Library health — ${albumCount} albums${stats ? ` · ${stats.tracks} tracks` : ""}${
+              stats && stats.unplayable > 0
+                ? ` · ${stats.unplayable} unplayable${stats.unplayableUnacked === 0 ? " (acknowledged)" : ""}`
+                : ""
+            }`}
+            aria-label="Library health"
             className={cn(
-              "flex items-center justify-center gap-1.5 min-w-[6.5rem] text-[12px] px-2.5 py-1 transition-colors",
-              // Keep the rollover tint latched on while scanning (pressed look).
-              scanning ? "bg-surfaceHover" : "bg-surface/70 hover:bg-surfaceHover",
+              hdrBtn,
+              stats && stats.unplayableUnacked > 0 && "text-auburn",
             )}
           >
-            {scanning ? (
-              <Loader2 size={13} className="animate-spin" />
-            ) : (
-              <RefreshCw size={13} />
-            )}
-            {scanning ? "Scanning" : "Scan"}
+            <Activity size={14} />
           </button>
-          {/* View-switch cluster — always the last right-zone group per the
-              suite grammar: digital-tone ToolbarIconButton, Home first, active
-              always lit. Shared vocabulary with ndisc/ntree (was nplay's local
-              accent-tinted modeBtn). */}
-          <span className="w-px h-6 bg-surface shrink-0" aria-hidden="true" />
+          <span className="w-px h-6 bg-surface shrink-0 mx-2" aria-hidden="true" />
           <div className="inline-flex gap-1">
             <ToolbarIconButton
               tone="digital"
               pressed={view === "library"}
-              title={
-                view === "library" ? "Player (current view)" : "Home — player"
-              }
+              title={view === "library" ? "Player (current view)" : "Home — player"}
               onClick={() => setView("library")}
             >
               <Home size={14} />
@@ -1383,6 +1459,12 @@ export default function App() {
             </ToolbarIconButton>
           </div>
         </div>
+        {/* Scan meter: a thin line along the header's bottom edge. */}
+        {scanning && (
+          <div className="absolute left-4 right-4 bottom-0">
+            <ScanProgressBar progress={progress} active={scanning} />
+          </div>
+        )}
       </header>
 
       {/* Main — Collection · Playlist · Stage (art-or-video + Spectrum),
@@ -1402,20 +1484,16 @@ export default function App() {
         </div>
       ) : (
       <div
-        className="flex-1 min-h-0 grid gap-4 p-4"
+        className="relative flex-1 min-h-0 grid gap-4 p-4"
         style={{ gridTemplateColumns: mainCols }}
       >
         {/* Home — the whole library as covers, newest year first. Closed, it
             is hidden rather than unmounted, so it keeps its place. */}
         <Section
           title="Home"
-          icon={<LayoutGrid size={15} />}
-          iconOnly
+          headless
           elastic
-          className={cn("min-w-0", homeCollapsed && "hidden")}
-          onTitleClick={() => setHomeCollapsed(true)}
-          titleLocked={onlyOnePanel}
-          actions={<HomeSizeToggle value={homeSize} onChange={setHomeSize} />}
+          className={cn("min-w-0", !isShown("home") && "hidden")}
         >
           {loadingAlbums ? (
             <div className="px-2 py-4 text-sm text-muted flex items-center gap-2">
@@ -1434,19 +1512,14 @@ export default function App() {
         </Section>
 
         {/* Collection (with sort + filter) */}
-        {!colCollapsed && (
-          <Section
-            title="Collection"
-            icon={<ListMusic size={15} />}
-            iconOnly
-            elastic
-            className="min-w-0"
-            onTitleClick={() => setColCollapsed(true)}
-            titleLocked={onlyOnePanel}
-          >
+        {isShown("collection") && (
+          <Section title="Collection" headless elastic className="min-w-0">
             {/* sort + filter controls (the text search now lives in the
                 header — see the left-zone Search input). */}
-            <div className="flex items-center gap-2 shrink-0">
+            {/* The label filter gives way first (it truncates); past that the
+                row wraps, so a narrow four-panel Collection never clips a
+                control off its right edge. */}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <div className="inline-flex bg-surface/60 p-0.5 text-[11px] shrink-0">
                 {(["artist", "album", "year"] as SortKey[]).map((k) => (
                   <button
@@ -1477,7 +1550,7 @@ export default function App() {
                 <Film size={12} /> Video
               </button>
               {labels.length > 0 && (
-                <div className="relative shrink-0">
+                <div className="relative min-w-[5.5rem] flex-1 max-w-[9rem]">
                   {/* appearance-none drops WebKit's bright native chrome (the
                       sharp-contrast box) so the fill is ours; a dark bg-bg/40
                       lets it sit into the filter bar instead of standing off it.
@@ -1488,7 +1561,7 @@ export default function App() {
                     title="Filter the Collection by record label (from ndisc's catalogue)"
                     aria-label="Filter by label"
                     className={cn(
-                      "appearance-none pl-1.5 pr-6 py-1 text-[11px] max-w-[9rem] truncate",
+                      "appearance-none w-full pl-1.5 pr-6 py-1 text-[11px] truncate",
                       "focus:outline-none focus:ring-1 focus:ring-accent/40",
                       labelFilter
                         ? "bg-accent/20 text-accent"
@@ -1545,16 +1618,8 @@ export default function App() {
         )}
 
         {/* Playlist */}
-        {!plCollapsed && (
-          <Section
-            title="Playlist"
-            icon={<ListPlus size={15} />}
-            iconOnly
-            elastic
-            className="min-w-0"
-            onTitleClick={() => setPlCollapsed(true)}
-            titleLocked={onlyOnePanel}
-          >
+        {isShown("playlist") && (
+          <Section title="Playlist" headless elastic className="min-w-0">
             <div className="flex-1 min-h-0 overflow-y-auto pr-1 [scrollbar-gutter:stable]">
               <Playlist
                 tracks={playlist}
@@ -1576,21 +1641,24 @@ export default function App() {
           </Section>
         )}
 
-        {/* Stage — album art or the live video, then the spectrum beneath. */}
-        {/* Closed, it is hidden rather than unmounted: it holds the <video>
-            that plays an mp4, and removing that would stop it. */}
+        {/* Stage — album art or the live video, lyrics, the spectrum. Docked
+            as the Now playing panel; off screen, the same element floats over
+            the panels as a pinned card holding whichever parts are switched
+            on in the bottom bar. Never unmounted: it holds the <video> that
+            plays an mp4, and removing that would stop it. */}
         <div
           className={cn(
             "flex flex-col gap-3 min-h-0 min-w-0",
-            npCollapsed && "hidden",
+            stageFloating &&
+              "absolute right-6 bottom-4 z-30 w-[21rem] max-h-[calc(100%-2rem)] overflow-y-auto " +
+                "rounded-xl p-2 bg-bg/80 backdrop-blur shadow-2xl border border-surface/70",
+            !stageVisible && "hidden",
           )}
         >
           <Section
             title="Now playing"
-            icon={currentIsPlayableVideo ? <Film size={15} /> : <Music size={15} />}
-            iconOnly
-            onTitleClick={() => setNpCollapsed(true)}
-            titleLocked={onlyOnePanel}
+            headless
+            className={cn(stageFloating && !ovCover && "hidden")}
           >
             <NowPlaying
               track={current}
@@ -1600,25 +1668,36 @@ export default function App() {
               volume={volume}
               elRef={videoElRef}
               bpm={bpm}
-              compact={lyricsOpen}
+              compact={npShown && lyricsOpen}
               onAddLyrics={current && !lyrics && !lyricsEdit ? startLyricsEdit : undefined}
             />
           </Section>
-          {/* Lyrics appear only for a track that has a sidecar file. Open,
-              they need real height, and this column has none to spare: the
-              art and its captions already fill it. So open lyrics halve the
-              art (NowPlaying `compact`) and stand in for the spectrum;
-              collapsed, they are a header and everything is as it was. */}
-          {(lyrics || lyricsEdit) && (
+          {/* Lyrics appear only for a track that has a sidecar file (or while
+              one is being written). Docked, open lyrics halve the art and
+              stand in for the spectrum; their header collapses them. Floating,
+              they are their own card part, closed from the bottom bar. */}
+          {(lyrics || lyricsEdit) && (!stageFloating || ovLyrics || lyricsEdit) && (
             <Section
               title={lyrics ? `Lyrics — ${lyrics.path.split(/[\\/]/).pop()}` : "Lyrics"}
               icon={<MicVocal size={15} />}
               iconOnly
-              elastic={lyricsOpen}
-              className={lyricsOpen ? "flex-1 min-h-[10rem]" : undefined}
+              elastic={stageFloating || lyricsOpen}
+              className={
+                stageFloating
+                  ? "max-h-[24rem]"
+                  : lyricsOpen
+                    ? "flex-1 min-h-[10rem]"
+                    : undefined
+              }
               // Collapsing mid-edit would hide a draft; the editor has its
               // own Cancel.
-              onTitleClick={lyricsEdit ? undefined : () => setLyricsCollapsed(!lyricsCollapsed)}
+              onTitleClick={
+                lyricsEdit
+                  ? undefined
+                  : stageFloating
+                    ? () => setOvLyrics(false)
+                    : () => setLyricsCollapsed(!lyricsCollapsed)
+              }
             >
               {lyricsEdit ? (
                 <LyricsEditor
@@ -1629,38 +1708,40 @@ export default function App() {
                   onCancel={() => setLyricsEdit(null)}
                 />
               ) : (
-                lyricsOpen &&
+                (stageFloating || lyricsOpen) &&
                 lyrics && (
-                  <Lyrics
-                    text={lyrics.text}
-                    currentTime={currentTime}
-                    onSeek={seek}
-                    onEdit={startLyricsEdit}
-                  />
+                  <div className={cn(stageFloating && "flex-1 min-h-0 overflow-y-auto")}>
+                    <Lyrics
+                      text={lyrics.text}
+                      currentTime={currentTime}
+                      onSeek={seek}
+                      onEdit={startLyricsEdit}
+                    />
+                  </div>
                 )
               )}
             </Section>
           )}
-          {!lyricsOpen && (
-          <Section
-            title="Spectrum"
-            icon={<AudioLines size={15} />}
-            iconOnly
-            elastic
-            className="flex-1"
-          >
-            <div className="flex-1 min-h-0">
-              {/* Only animate while actually playing — gating on a loaded
-                  track alone polled at 30fps even while paused. */}
-              <Spectrum mode={spectrumMode} />
-            </div>
-          </Section>
+          {(stageFloating ? ovSpectrum : !lyricsOpen) && (
+            <Section
+              title="Spectrum"
+              headless
+              elastic
+              className={stageFloating ? "h-36 shrink-0" : "flex-1"}
+            >
+              <div className="flex-1 min-h-0">
+                {/* Only animate while actually playing — gating on a loaded
+                    track alone polled at 30fps even while paused. */}
+                <Spectrum mode={spectrumMode} />
+              </div>
+            </Section>
           )}
         </div>
       </div>
       )}
 
-      {/* Now playing, seek, volume (transport is in the header) */}
+      {/* Bottom bar: seek and volume; the track chip and the overlay
+          toggles appear only while Now playing is off screen. */}
       <PlayerBar
         track={current}
         album={currentAlbum}
@@ -1669,29 +1750,53 @@ export default function App() {
         volume={volume}
         onSeek={seek}
         onVolume={changeVolume}
+        showTitle={!npShown}
+        right={
+          library && !npShown ? (
+            <div className="inline-flex gap-1 shrink-0" role="group" aria-label="Overlays">
+              <button
+                onClick={() => setOvCover(!ovCover)}
+                title={ovCover ? "Hide the cover" : currentIsPlayableVideo ? "Show the video" : "Show the cover"}
+                aria-pressed={ovCover}
+                className={ovBtn(ovCover)}
+              >
+                {currentIsPlayableVideo ? <Film size={13} /> : <ImageIcon size={13} />}
+              </button>
+              {(lyrics || lyricsEdit) && (
+                <button
+                  onClick={() => setOvLyrics(!ovLyrics)}
+                  title={ovLyrics ? "Hide the lyrics" : "Show the lyrics"}
+                  aria-pressed={ovLyrics}
+                  className={ovBtn(ovLyrics)}
+                >
+                  <MicVocal size={13} />
+                </button>
+              )}
+              <button
+                onClick={() => setOvSpectrum(!ovSpectrum)}
+                title={ovSpectrum ? "Hide the spectrum" : "Show the spectrum"}
+                aria-pressed={ovSpectrum}
+                className={ovBtn(ovSpectrum)}
+              >
+                <AudioLines size={13} />
+              </button>
+              {stageFloating && (
+                <button
+                  onClick={() => {
+                    setOvCover(false);
+                    setOvLyrics(false);
+                    setOvSpectrum(false);
+                  }}
+                  title="Close the overlays"
+                  className={ovBtn(false)}
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+          ) : null
+        }
       />
-
-      {/* Thin status footer — matches the ndisc suite: stack left, an
-          nsec/identity chip in the centre (parked until nplay goes
-          nostr-aware — see the roadmap note), db location on the right. */}
-      <footer className="shrink-0 grid grid-cols-3 items-center gap-4 px-4 py-1 text-[11px] text-muted border-t border-surface/60 bg-panel/60">
-        <span className="truncate">
-          stack: Tauri 2 + React + TS + Tailwind + SQLite
-        </span>
-        {/* centre slot reserved for the eventual nsec-in-keychain chip */}
-        <span className="justify-self-center min-w-0" />
-        {dbPath && (
-          <span className="inline-flex items-center gap-1.5 justify-self-end min-w-0">
-            <span className="shrink-0">db</span>
-            <span
-              className="font-mono text-mauve truncate max-w-[32rem]"
-              title={dbPath}
-            >
-              {dbPath}
-            </span>
-          </span>
-        )}
-      </footer>
 
       <Health
         open={healthOpen}

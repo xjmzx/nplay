@@ -33,6 +33,9 @@ interface SectionProps {
   // clicks stop at the wrapper, so on a collapsible header they act without
   // collapsing the panel; the rest of the bar still toggles it.
   actions?: ReactNode;
+  // No header bar at all: the panel is just its card. The header's panel
+  // buttons open and close it, so a bar of its own would say it twice.
+  headless?: boolean;
 }
 
 export function Section({
@@ -46,6 +49,7 @@ export function Section({
   elastic,
   iconOnly,
   actions,
+  headless,
 }: SectionProps) {
   const onTitleClick = titleLocked ? undefined : onTitleClickProp;
   const titleText = typeof title === "string" ? title : undefined;
@@ -61,6 +65,7 @@ export function Section({
         className,
       )}
     >
+      {!headless && (
       <header
         onClick={onTitleClick}
         title={
@@ -98,6 +103,7 @@ export function Section({
           />
         )}
       </header>
+      )}
       <div
         className={cn(
           "text-sm text-fg/90",

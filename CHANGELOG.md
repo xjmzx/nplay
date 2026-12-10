@@ -5,6 +5,41 @@ siblings (ndisc / ndisc.view / glmps), nplay is a local player and **not** a
 participant in the ndisc Nostr wire contract, so it tracks a single axis: this
 app's own semver, below.
 
+## 0.8.0 — 2026-12-10
+
+### Changed — every control in the top bar, more room for the panels
+
+The layout gives the panels nearly all the height between the top bar and a
+one-row bottom bar.
+
+- **Theme and version:** the app name becomes `[n]`, drawn in the theme's own
+  colour; it still switches theme. The version chip stays as the update
+  notifier, and its pop-out now holds the music folder, the build stack and the
+  database path. The status footer is gone.
+- **Home is three buttons**, one per cover size. The lit one closes Home;
+  medium is the default on a fresh install.
+- **Panels lose their header bars.** The top bar's buttons open and close them.
+- **Collections are a 2×5 pack of pills:** outline = empty slot, white = a
+  collection, amber = its folder is missing. Click one to show only it, again
+  for all; names on hover.
+- **Scan is an icon** with the counts on hover and a thin progress line under
+  the top bar. **Library health** gets its own icon, auburn while something
+  unplayable is unacknowledged.
+
+### Added — a compact view
+
+As the window narrows, open panels drop out in order (Playlist, then Now
+playing, then Collection; Home stays) and come back as it widens; your choice
+of open panels is never changed. A panel button for one that has no room swaps
+it in. With Now playing off screen, the bottom bar shows the track and three
+toggles for a pinned card over the panels: the cover (or video), lyrics and the
+spectrum. The card stays up until closed.
+
+### Fixed
+
+- The Collection's filter row wraps when narrow, so "Last year" is never
+  clipped off the panel's edge.
+
 ## 0.7.0 — 2026-12-09
 
 ### Added — a dot per source

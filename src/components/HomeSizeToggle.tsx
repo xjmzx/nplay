@@ -15,7 +15,8 @@ export function readHomeSize(): HomeSize {
   } catch {
     /* storage unavailable */
   }
-  return "lg";
+  // Medium on a fresh install: laptops and small desktops show more covers.
+  return "md";
 }
 
 export function saveHomeSize(v: HomeSize) {
@@ -29,7 +30,7 @@ export function saveHomeSize(v: HomeSize) {
 const restColor = (i: number): string =>
   `color-mix(in oklch, rgb(var(--c-accent)), rgb(var(--c-mauve)) ${(i / 2) * 100}%)`;
 
-const OPTIONS: { v: HomeSize; label: string; icon: ReactNode }[] = [
+export const HOME_SIZES: { v: HomeSize; label: string; icon: ReactNode }[] = [
   {
     v: "lg",
     label: "Large covers",
@@ -79,7 +80,7 @@ export function HomeSizeToggle({
 }) {
   return (
     <div className="inline-flex rounded border border-surface overflow-hidden shrink-0">
-      {OPTIONS.map(({ v, label, icon }, i) => {
+      {HOME_SIZES.map(({ v, label, icon }, i) => {
         const active = value === v;
         return (
           <button

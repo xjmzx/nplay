@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Volume2 } from "lucide-react";
 import { cn } from "../lib/cn";
 import { formatTime } from "../lib/format";
@@ -12,10 +12,15 @@ interface PlayerBarProps {
   volume: number;
   onSeek: (t: number) => void;
   onVolume: (v: number) => void;
+  /** Show the track chip — when the Now playing panel is off screen. */
+  showTitle: boolean;
+  /** Controls at the far right (the stage overlay toggles). */
+  right?: ReactNode;
 }
 
-// Transport (prev/play/next) lives in the header now; the footer is just the
-// centered now-playing title, seek bar, time readouts and volume.
+// Transport lives in the header; the bottom bar is one row: the track chip
+// (only when Now playing is off screen), seek with its time readouts, volume,
+// and the stage overlay toggles.
 export function PlayerBar({
   track,
   album,
@@ -24,6 +29,8 @@ export function PlayerBar({
   volume,
   onSeek,
   onVolume,
+  showTitle,
+  right,
 }: PlayerBarProps) {
   // Drag-scrub the progress bar. While dragging we track the scrubbed time
   // locally (so the fill/thumb follow the pointer live) and only commit the
@@ -65,63 +72,40 @@ export function PlayerBar({
   const pct = duration > 0 ? (shown / duration) * 100 : 0;
 
   return (
-    <div className="flex justify-center px-4 py-2.5 bg-panel border-t border-surface/60">
-      <div className="w-1/2 min-w-[300px] max-w-full flex flex-col items-center gap-1">
-        {/* Now-playing chip — title · artist · record label grouped into one
-            flat filled panel above the seek. The three read as a single unit:
-            one shared medium weight and size, with only opacity stepping the
-            hierarchy (title brightest, label quietest) and a middot between
-            each. The chip has a min width so a one-word title still reads as a
-            proper panel, and a max width + per-segment truncation (label
-            collapses first, then artist, title last) so a long library field
-            can't blow the layout. Album.label is joined from ndisc's catalogue
-            and is null when the album isn't catalogued.
-
-            The chip is a solid flat panel (no stroke) that slides up off the
-            stage and collapses to zero height when nothing is playing, then
-            slides back in when a track starts. The wrapper animates
-            max-height + opacity + translate; overflow-hidden clips it while it
-            collapses so the seek row rises to meet the panel edge. */}
-        <div
-          className={cn(
-            "w-full overflow-hidden transition-all duration-300 ease-out",
-            hasTrack
-              ? "max-h-16 opacity-100 translate-y-0"
-              : "max-h-0 opacity-0 -translate-y-3 pointer-events-none",
-          )}
-        >
-          <div className="flex justify-center">
-            <div className="inline-flex items-center justify-center gap-2 min-w-[16rem] max-w-full px-4 py-1.5 rounded-lg bg-surface text-[13px] font-medium leading-none">
-              <span className="truncate min-w-0 text-fg">
-                {track?.title ?? "—"}
+    <div className="flex items-center gap-4 px-4 py-2 bg-panel border-t border-surface/60">
+      {/* Now-playing chip — only while the Now playing panel is off screen
+          (it already shows the track). Title · artist · label, one weight and
+          size, opacity stepping the hierarchy; label truncates first, then
+          artist, title last. Album.label is joined from ndisc's catalogue. */}
+      {showTitle && hasTrack && (
+        <div className="inline-flex items-center gap-2 min-w-0 max-w-[34%] shrink px-3 py-1 rounded-md bg-surface text-[12px] font-medium leading-none">
+          <span className="truncate min-w-0 text-fg" title={track?.title}>
+            {track?.title ?? "—"}
+          </span>
+          {album?.artist && (
+            <>
+              <span className="shrink-0 text-muted/60" aria-hidden>
+                ·
               </span>
-              {album?.artist && (
-                <>
-                  <span className="shrink-0 text-muted/60" aria-hidden>
-                    ·
-                  </span>
-                  <span className="truncate min-w-0 shrink-[2] text-fg/80">
-                    {album.artist}
-                  </span>
-                </>
-              )}
-              {album?.label && (
-                <>
-                  <span className="shrink-0 text-muted/60" aria-hidden>
-                    ·
-                  </span>
-                  <span
-                    className="truncate min-w-0 shrink-[3] text-fg/65"
-                    title={`Record label — ${album.label}`}
-                  >
-                    {album.label}
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
+              <span className="truncate min-w-0 shrink-[2] text-fg/80">{album.artist}</span>
+            </>
+          )}
+          {album?.label && (
+            <>
+              <span className="shrink-0 text-muted/60" aria-hidden>
+                ·
+              </span>
+              <span
+                className="truncate min-w-0 shrink-[3] text-fg/65"
+                title={`Record label — ${album.label}`}
+              >
+                {album.label}
+              </span>
+            </>
+          )}
         </div>
-
+      )}
+      <div className="flex-1 min-w-0 flex flex-col">
         {/* Elapsed · seek · total · volume */}
         <div className="w-full flex items-center gap-2">
           <span className="text-[11px] text-fg/60 font-mono tabular-nums w-9 text-right shrink-0">
@@ -176,6 +160,7 @@ export function PlayerBar({
           />
         </div>
       </div>
+      {right}
     </div>
   );
 }

@@ -41,7 +41,9 @@ type State =
   | { kind: "done"; latest: LatestRelease | null; checkedAt: number }
   | { kind: "error"; message: string };
 
-export function VersionChip({ version }: { version: string }) {
+// `extra` adds app details (folder, stack, database) to the popover, so they
+// need no row of their own on screen.
+export function VersionChip({ version, extra }: { version: string; extra?: ReactNode }) {
   const current = TEST_VERSION ?? version;
   const [enabled, setEnabledState] = useState(loadEnabled);
   const [state, setState] = useState<State>(() => {
@@ -126,7 +128,7 @@ export function VersionChip({ version }: { version: string }) {
   }
 
   return (
-    <div ref={wrapRef} className="relative hidden md:inline-flex shrink-0">
+    <div ref={wrapRef} className="relative inline-flex shrink-0">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
@@ -151,7 +153,7 @@ export function VersionChip({ version }: { version: string }) {
         <div
           role="dialog"
           aria-label="Version and updates"
-          className="absolute left-0 top-full mt-2 z-40 w-72 rounded-lg border
+          className="absolute left-0 top-full mt-2 z-40 w-80 rounded-lg border
                      border-surface/70 bg-panel shadow-xl p-3 text-[11px] text-muted
                      space-y-2.5"
         >
@@ -173,6 +175,8 @@ export function VersionChip({ version }: { version: string }) {
               <ExternalLink size={12} /> Open the v{newer.version} release
             </button>
           )}
+
+          {extra && <div className="pt-2 border-t border-surface/70 space-y-1.5">{extra}</div>}
 
           <div className="flex items-center justify-between gap-2 pt-1 border-t border-surface/70">
             <label className="inline-flex items-center gap-2 cursor-pointer pt-2">
