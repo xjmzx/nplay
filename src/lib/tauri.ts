@@ -315,6 +315,9 @@ export interface AudioStatus {
   finished: boolean;
   /** True once (consumed on read) when a load failed — frontend skips it. */
   error: boolean;
+  /** With `error`: the collection the failed file is in, when that collection
+   *  is no longer there (drive ejected or unreadable). Stop, don't skip. */
+  offlineSource: string | null;
 }
 
 export function audioPlay(path: string): Promise<void> {

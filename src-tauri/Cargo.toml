@@ -35,6 +35,11 @@ lofty = "0.22"
 # backend (default decoders off) gives uniform seeking across FLAC/MP3 plus
 # AIFF and the audio track of video files.
 rodio = { version = "0.19", default-features = false, features = ["symphonia-all"] }
+# The same symphonia rodio uses, named directly for src/file_decoder.rs: rodio
+# 0.19's own decoder hides the file length from symphonia, so it panics on MP4
+# audio (.m4a) and cannot seek some FLACs. Files are decoded there instead and
+# handed to rodio as a Source; rodio's features still pick the decoders.
+symphonia = { version = "0.5", default-features = false, features = ["isomp4", "aac", "alac"] }
 # Loopback HTTP server (127.0.0.1) so the webview <video> element can stream
 # local media with Range support — WebKit2GTK refuses local media over app URI
 # schemes (asset:// → MediaError 4) but plays it fine over http://localhost.

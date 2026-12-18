@@ -9,6 +9,7 @@
 
 // External tools (ffmpeg/ffprobe/aubio) are resolved to an absolute path
 // before spawning — see tools.rs for why PATH alone is not enough.
+mod file_decoder;
 mod tools;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -269,6 +270,11 @@ struct SuiteRootEntry {
     kind: Option<String>,
     #[serde(default)]
     paths: Vec<String>,
+    /// A folder that mirrors this source's tree with each release's cover in
+    /// it (`<covers>/<Artist>/<Release>/cover.jpg`), for a library whose own
+    /// folders hold no images, such as one managed by Music.app.
+    #[serde(default)]
+    covers: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -312,6 +318,8 @@ pub struct LibrarySource {
     /// The main library (`musicRoot`).
     pub primary: bool,
     pub exists: bool,
+    /// The cover tree that mirrors it, from roots.json's `covers`.
+    pub covers: Option<String>,
 }
 
 const MAIN_SOURCE: &str = "music";
@@ -325,17 +333,19 @@ fn library_sources_from(main_root: &str, m: &SuiteRootsManifest) -> Vec<LibraryS
     let first_path = |e: &SuiteRootEntry| {
         e.paths.iter().map(|p| p.trim()).find(|p| !p.is_empty()).map(str::to_owned)
     };
-    let main_name = m
+    let covers_of = |e: &SuiteRootEntry| {
+        e.covers.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(str::to_owned)
+    };
+    let main_entry = m
         .roots
         .iter()
-        .find(|(_, e)| e.kind.as_deref() == Some("source") && e.paths.iter().any(|x| norm(x) == main))
-        .map(|(n, _)| n.clone())
-        .unwrap_or_else(|| MAIN_SOURCE.to_string());
+        .find(|(_, e)| e.kind.as_deref() == Some("source") && e.paths.iter().any(|x| norm(x) == main));
     let mut out = vec![LibrarySource {
-        name: main_name,
+        name: main_entry.map(|(n, _)| n.clone()).unwrap_or_else(|| MAIN_SOURCE.to_string()),
         path: main_root.trim().to_string(),
         primary: true,
         exists: false,
+        covers: main_entry.and_then(|(_, e)| covers_of(e)),
     }];
     for (name, e) in &m.roots {
         if e.kind.as_deref() != Some("source") {
@@ -346,12 +356,46 @@ fn library_sources_from(main_root: &str, m: &SuiteRootsManifest) -> Vec<LibraryS
         if out.iter().any(|s| pp.starts_with(norm(&s.path)) || s.name == *name) {
             continue;
         }
-        out.push(LibrarySource { name: name.clone(), path, primary: false, exists: false });
+        out.push(LibrarySource { name: name.clone(), path, primary: false, exists: false, covers: covers_of(e) });
     }
     for s in &mut out {
-        s.exists = Path::new(&s.path).is_dir();
+        s.exists = source_readable(Path::new(&s.path));
     }
     out
+}
+
+/// The album's cover from its source's cover tree: the same path under
+/// `covers` as the album has under the source, picked the way a release
+/// folder's own images are.
+fn cover_from_tree(src: &LibrarySource, album_dir: &Path) -> Option<PathBuf> {
+    let tree = src.covers.as_deref()?;
+    let rel = album_dir.strip_prefix(Path::new(&src.path)).ok()?;
+    if rel.as_os_str().is_empty() {
+        return None;
+    }
+    let dir = Path::new(tree).join(rel);
+    folder_cover(&dir).or_else(|| lone_image(&dir))
+}
+
+/// A source counts as there only if its folder can be listed. On macOS a
+/// removable volume the app hasn't been allowed to read is a directory that
+/// `read_dir` refuses, and the walk would then find nothing and wipe the
+/// source's albums; treat it exactly like an unmounted drive instead.
+fn source_readable(p: &Path) -> bool {
+    p.is_dir() && fs::read_dir(p).is_ok()
+}
+
+/// Sources that walked to zero media files while the index still holds albums
+/// for them. Those are not rebuilt: an empty mount point left behind by an
+/// ejected drive, or a folder the OS let us open but not walk, looks exactly
+/// like this, and rebuilding would delete the whole collection. A collection
+/// that really is empty can be cleared by removing its roots.json entry.
+fn emptied_sources(found: &[(String, usize)], indexed: &HashMap<String, i64>) -> Vec<String> {
+    found
+        .iter()
+        .filter(|(name, n)| *n == 0 && indexed.get(name).copied().unwrap_or(0) > 0)
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// The main library's source name (what a NULL `albums.source` means).
@@ -977,7 +1021,7 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
     // Every source folder that is there; the main one always is (checked above).
     let sources = library_sources_for(&app);
     let scanned: Vec<LibrarySource> = sources.iter().filter(|s| s.exists).cloned().collect();
-    let missing: Vec<String> = sources.iter().filter(|s| !s.exists).map(|s| s.name.clone()).collect();
+    let mut missing: Vec<String> = sources.iter().filter(|s| !s.exists).map(|s| s.name.clone()).collect();
 
     // 1. Walk for media files. On a large tree the walk alone runs for
     //    several seconds; a single up-front event would leave the header dead
@@ -1010,6 +1054,32 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
     }
     }
     let total = files.len();
+
+    // A source that walked to nothing while the index still has its albums is
+    // kept as it was (see `emptied_sources`), and reported as missing.
+    let kept: Vec<String> = {
+        let found: Vec<(String, usize)> = scanned
+            .iter()
+            .enumerate()
+            .map(|(si, s)| (s.name.clone(), file_src.iter().filter(|&&i| i == si).count()))
+            .collect();
+        let conn = open(&app)?;
+        let main_name = scanned.iter().find(|s| s.primary).map(|s| s.name.clone()).unwrap_or_default();
+        let indexed: HashMap<String, i64> = {
+            let mut st = conn
+                .prepare("SELECT COALESCE(source, ?1), COUNT(*) FROM albums GROUP BY 1")
+                .map_err(|e| e.to_string())?;
+            let rows = st
+                .query_map(params![main_name], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+                .map_err(|e| e.to_string())?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+        emptied_sources(&found, &indexed)
+    };
+    for name in &kept {
+        eprintln!("scan: {name} walked to no files but has albums indexed; kept as it was");
+        missing.push(name.clone());
+    }
 
     // 2. Read tags in parallel. Emit progress on a fine cadence (~200 ticks
     //    across the whole library) so the header bar sweeps smoothly even on
@@ -1091,11 +1161,15 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
             let has_video = tracks.iter().any(|t| t.is_video);
 
             // Hierarchy (matches ndisc): a folder image whose name identifies
-            // it as the front → the track's own embedded picture → a lone
-            // unnamed image. Embedded outranks an unnamed guess: it is stated
-            // by the release itself rather than inferred from a filename.
+            // it as the front → the source's cover tree (roots.json `covers`,
+            // for a library whose folders hold no images; ndisc likewise only
+            // prefers the release folder when it has one) → the track's own
+            // embedded picture → a lone unnamed image. Embedded outranks an
+            // unnamed guess: it is stated by the release itself rather than
+            // inferred from a filename.
             let cover = folder_cover(&dir)
                 .or_else(|| folder_cover_in_discs(&dir))
+                .or_else(|| cover_from_tree(&scanned[si], &dir))
                 .or_else(|| {
                     tracks
                         .iter()
@@ -1186,7 +1260,7 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
         // were: its drive is unmounted, not emptied. NULL is the main library's
         // (rows from before sources existed).
         let main_name = scanned.iter().find(|s| s.primary).map(|s| s.name.clone()).unwrap_or_default();
-        for src in &scanned {
+        for src in scanned.iter().filter(|s| !kept.contains(&s.name)) {
             let null_too = src.name == main_name;
             tx.execute(
                 "DELETE FROM tracks WHERE album_id IN
@@ -2398,11 +2472,41 @@ struct AudioShared {
     /// Set when a Play command failed to load (undecodable / no audio).
     /// Consumed on read so the frontend skips that track once.
     error: AtomicBool,
+    /// The path of the last failed load, so `audio_status` can tell a broken
+    /// file from one whose drive has gone.
+    failed_path: Mutex<String>,
 }
 
 struct AudioState {
     tx: Mutex<std::sync::mpsc::Sender<AudioCmd>>,
     shared: Arc<AudioShared>,
+}
+
+/// Open a file for playback, through our own symphonia source (see
+/// `file_decoder`). rodio 0.19's decoder hides the file's length from
+/// symphonia, which makes it panic on MP4 audio and refuse to seek in a FLAC
+/// without a seek table. rodio's decoder stays as the fallback for anything
+/// ours can't open. A panic inside either is caught and returned as an error,
+/// so one bad file fails its own track and never takes the audio thread down.
+fn open_for_playback(path: &Path) -> Result<Box<dyn rodio::Source<Item = i16> + Send>, String> {
+    use rodio::Decoder;
+    use std::io::BufReader;
+    let p = path.to_path_buf();
+    std::panic::catch_unwind(move || -> Result<Box<dyn rodio::Source<Item = i16> + Send>, String> {
+        let ours = match file_decoder::FileDecoder::open(&p) {
+            Ok(d) => return Ok(Box::new(d)),
+            Err(e) => e,
+        };
+        // rodio cannot open the MP4 family either (it panics), so don't try.
+        if has_ext(&p, file_decoder::MP4_AUDIO_EXTS) {
+            return Err(ours);
+        }
+        let f = fs::File::open(&p).map_err(|e| e.to_string())?;
+        Decoder::new(BufReader::new(f))
+            .map(|d| Box::new(d) as _)
+            .map_err(|e| e.to_string())
+    })
+    .unwrap_or_else(|_| Err("decoder panicked".into()))
 }
 
 /// Extract a video file's audio track to a cached WAV via ffmpeg, so the
@@ -2433,8 +2537,7 @@ fn spawn_audio_thread(
     spec: Arc<SpectrumShared>,
     cache_dir: PathBuf,
 ) {
-    use rodio::{Decoder, OutputStream, Sink, Source};
-    use std::io::BufReader;
+    use rodio::{OutputStream, Sink, Source};
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::Duration;
 
@@ -2480,13 +2583,9 @@ fn spawn_audio_thread(
                     // if the new file actually loads, so an undecodable file
                     // never kills what's playing. On failure, flag an error so
                     // the frontend skips to the next track.
-                    let loaded = src.ok_or_else(|| "no audio".to_string()).and_then(|p| {
-                        std::fs::File::open(&p)
-                            .map_err(|e| e.to_string())
-                            .and_then(|f| {
-                                Decoder::new(BufReader::new(f)).map_err(|e| e.to_string())
-                            })
-                    });
+                    let loaded = src
+                        .ok_or_else(|| "no audio".to_string())
+                        .and_then(|p| open_for_playback(Path::new(&p)));
                     match loaded {
                         Ok(dec) => {
                             let dur =
@@ -2511,6 +2610,9 @@ fn spawn_audio_thread(
                         Err(e) => {
                             // Keep current playback running; flag for skip.
                             eprintln!("audio: load {path}: {e}");
+                            if let Ok(mut f) = shared.failed_path.lock() {
+                                *f = path.clone();
+                            }
                             shared.error.store(true, Ordering::Relaxed);
                         }
                     }
@@ -2603,18 +2705,38 @@ struct AudioStatus {
     playing: bool,
     finished: bool,
     error: bool,
+    /// With `error`: the library source the failed file belongs to, when that
+    /// source is no longer there (drive ejected or unreadable). The frontend
+    /// stops rather than skipping, or it would fail through the whole queue.
+    offline_source: Option<String>,
 }
 
 #[tauri::command]
-fn audio_status(state: State<AudioState>) -> AudioStatus {
+fn audio_status(app: AppHandle, state: State<AudioState>) -> AudioStatus {
     let s = &state.shared;
+    let error = s.error.swap(false, Ordering::Relaxed);
+    let offline_source = if error {
+        let failed = s.failed_path.lock().map(|f| f.clone()).unwrap_or_default();
+        offline_source_for(&library_sources_for(&app), &failed)
+    } else {
+        None
+    };
     AudioStatus {
         position_ms: s.position_ms.load(Ordering::Relaxed),
         duration_ms: s.duration_ms.load(Ordering::Relaxed),
         playing: s.playing.load(Ordering::Relaxed),
         finished: s.finished.swap(false, Ordering::Relaxed),
-        error: s.error.swap(false, Ordering::Relaxed),
+        error,
+        offline_source,
     }
+}
+
+/// The source `path` lives under, if that source is not there right now.
+fn offline_source_for(sources: &[LibrarySource], path: &str) -> Option<String> {
+    if path.is_empty() {
+        return None;
+    }
+    source_for_path(sources, path).filter(|s| !s.exists).map(|s| s.name.clone())
 }
 
 // ---- spectrum analysis (Now-playing visualizer) --------------------------
@@ -3134,5 +3256,117 @@ mod library_source_tests {
         assert_eq!(at("/data/music_mixes/SDEM/AMKS_live/a.mp3"), Some("music_mixes"));
         assert_eq!(at("/data/music/SDEM/Vortices/a.flac"), Some("music"));
         assert_eq!(at("/elsewhere/a.flac"), None);
+    }
+
+    #[test]
+    fn a_source_that_walks_to_nothing_keeps_its_albums() {
+        let indexed: HashMap<String, i64> =
+            [("music".to_string(), 1400), ("music_apple".to_string(), 1322)].into();
+        let found = vec![
+            ("music".to_string(), 5200),
+            ("music_apple".to_string(), 0),
+            ("music_new".to_string(), 0),
+        ];
+        // Apple: empty walk, albums indexed -> kept. A new, empty source has
+        // nothing to lose, so it is scanned as usual.
+        assert_eq!(emptied_sources(&found, &indexed), vec!["music_apple".to_string()]);
+        let found = vec![("music".to_string(), 5200), ("music_apple".to_string(), 4769)];
+        assert!(emptied_sources(&found, &indexed).is_empty());
+    }
+
+    #[test]
+    fn a_missing_or_unreadable_folder_is_not_there() {
+        assert!(!source_readable(Path::new("/no/such/nplay/folder")));
+        let tmp = std::env::temp_dir();
+        assert!(source_readable(&tmp));
+        let s = library_sources_from(
+            tmp.to_str().unwrap(),
+            &m(r#"{"roots":{"apple":{"type":"source","paths":["/no/such/Volume/Music"]}}}"#),
+        );
+        assert!(s[0].exists);
+        assert!(!s[1].exists);
+    }
+
+    #[test]
+    fn a_failed_track_names_its_source_only_when_that_source_is_gone() {
+        let tmp = std::env::temp_dir();
+        let main = tmp.to_str().unwrap().to_string();
+        let s = library_sources_from(
+            &main,
+            &m(r#"{"roots":{"apple":{"type":"source","paths":["/no/such/Volume/Music"]}}}"#),
+        );
+        assert_eq!(
+            offline_source_for(&s, "/no/such/Volume/Music/A/B/01 x.m4a"),
+            Some("apple".to_string())
+        );
+        // A broken file in a library that is there is just skipped.
+        assert_eq!(offline_source_for(&s, &format!("{main}/A/B/01 x.flac")), None);
+        assert_eq!(offline_source_for(&s, "/elsewhere/a.flac"), None);
+        assert_eq!(offline_source_for(&s, ""), None);
+    }
+
+    #[test]
+    fn an_album_takes_its_cover_from_the_sources_cover_tree() {
+        let base = std::env::temp_dir().join(format!("nplay-cover-tree-{}", std::process::id()));
+        let lib = base.join("lib");
+        let tree = base.join("covers");
+        fs::create_dir_all(lib.join("Artist/Album")).unwrap();
+        fs::create_dir_all(tree.join("Artist/Album")).unwrap();
+        fs::write(tree.join("Artist/Album/cover.jpg"), b"x").unwrap();
+        let s = library_sources_from(
+            "/data/music",
+            &m(&format!(
+                r#"{{"roots":{{"apple":{{"type":"source","paths":["{}"],"covers":"{}"}}}}}}"#,
+                lib.display(),
+                tree.display()
+            )),
+        );
+        let apple = &s[1];
+        assert_eq!(apple.covers.as_deref(), Some(tree.to_str().unwrap()));
+        assert_eq!(
+            cover_from_tree(apple, &lib.join("Artist/Album")),
+            Some(tree.join("Artist/Album/cover.jpg"))
+        );
+        // No cover in the tree, a folder outside the source, or no tree at all.
+        assert_eq!(cover_from_tree(apple, &lib.join("Artist/Other")), None);
+        assert_eq!(cover_from_tree(apple, Path::new("/elsewhere/Artist/Album")), None);
+        assert_eq!(cover_from_tree(&s[0], &lib.join("Artist/Album")), None);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// Decode a real file the way playback does: open, decode, seek, read.
+    /// Needs a file, so it is ignored by default; point it at one with
+    /// `NPLAY_TEST_AUDIO=/path/to/track.m4a cargo test --lib -- --ignored decodes_`.
+    #[test]
+    #[ignore]
+    fn decodes_a_real_file_like_playback() {
+        use rodio::Source;
+        let Ok(path) = std::env::var("NPLAY_TEST_AUDIO") else {
+            panic!("set NPLAY_TEST_AUDIO to an audio file");
+        };
+        let meta = read_meta(Path::new(&path));
+        println!(
+            "tags: codec={:?} rate={:?} duration={:?} playable={}",
+            meta.codec, meta.sample_rate, meta.duration, meta.playable
+        );
+        assert!(meta.playable);
+        let mut dec = open_for_playback(Path::new(&path)).expect("decode");
+        println!(
+            "decoder: {} Hz, {} ch, duration {:?}",
+            dec.sample_rate(),
+            dec.channels(),
+            dec.total_duration()
+        );
+        // Ten seconds in, or halfway through a shorter file; a tenth of a
+        // second of audio either side.
+        let total = dec.total_duration().unwrap_or(std::time::Duration::from_secs(20));
+        let to = total.min(std::time::Duration::from_secs(20)) / 2;
+        let n = (dec.sample_rate() as usize * dec.channels() as usize) / 10;
+        let head: Vec<i16> = dec.by_ref().take(n).collect();
+        assert_eq!(head.len(), n, "too few samples at the start");
+        dec.try_seek(to).expect("seek");
+        let after: Vec<i16> = dec.by_ref().take(n).collect();
+        assert_eq!(after.len(), n, "too few samples after seeking");
+        assert!(after.iter().any(|&x| x != 0), "silence after seeking");
     }
 }

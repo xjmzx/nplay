@@ -260,6 +260,9 @@ export default function App() {
   // a slow step (e.g. re-joining a freshly exported catalogue) says so.
   const [loadPhase, setLoadPhase] = useState("loading library…");
   const [scanning, setScanning] = useState(false);
+  // The last scan's failure, shown beside the scan button until the next scan:
+  // a scan that fails otherwise looks like one that did nothing.
+  const [scanError, setScanError] = useState<string | null>(null);
   const [progress, setProgress] = useState<ScanProgress | null>(null);
   const [healthOpen, setHealthOpen] = useState(false);
   const lastScannedAt = stats?.lastScannedAt ?? null;
@@ -299,6 +302,9 @@ export default function App() {
   // Library sources (roots.json). One library, with a filter by source; the
   // control shows only when there is more than one.
   const [sources, setSources] = useState<LibrarySource[]>([]);
+  // Set when playback stopped because a track's collection went away (its
+  // drive ejected): the name, shown beside the collection pills.
+  const [offlineStop, setOfflineStop] = useState<string | null>(null);
   const [sourceFilter, setSourceFilter] = useState<string>(
     () => localStorage.getItem("nplay.source") ?? "",
   );
@@ -494,6 +500,7 @@ export default function App() {
 
   async function doScan() {
     setScanning(true);
+    setScanError(null);
     setProgress({ phase: "walk", done: 0, total: 0, path: "" });
     try {
       await scanLibrary();
@@ -525,6 +532,7 @@ export default function App() {
       await new Promise((r) => setTimeout(r, 900));
     } catch (e) {
       console.error("scan failed", e);
+      setScanError(String(e));
     } finally {
       setScanning(false);
       setProgress(null);
@@ -982,6 +990,7 @@ export default function App() {
     setCurrentTime(0);
     setDuration(current.duration ?? 0);
     setIsPlaying(true);
+    setOfflineStop(null);
     // mp4 → the <video> element owns playback (picture + sound); stop rodio,
     // and make sure the stage is open so the element actually exists.
     if (currentIsPlayableVideo) {
@@ -1017,6 +1026,20 @@ export default function App() {
         // A failed load (undecodable / audioless video) — skip to next.
         // `false` so a broken track can't trap us under Repeat One.
         if (s.error) {
+          // The drive under this collection is gone: every following track
+          // from it would fail too, so stop here instead of racing through
+          // the queue, and refresh the pills so it shows as not found.
+          if (s.offlineSource) {
+            audioStop().catch(() => {});
+            setIsPlaying(false);
+            // The bar still holds the previous track's position (it played
+            // until this one failed to open); show this track, unplayed.
+            setCurrentTime(0);
+            setDuration(current.duration ?? 0);
+            setOfflineStop(s.offlineSource);
+            librarySources().then(setSources).catch(() => {});
+            return;
+          }
           advanceRef.current(false);
           return;
         }
@@ -1290,7 +1313,7 @@ export default function App() {
                     aria-pressed={selected}
                     aria-label={`Collection ${s.name}`}
                     title={`${s.name} — ${s.path}${
-                      s.exists ? "" : " (not found — a drive not mounted?)"
+                      s.exists ? "" : " (not found or not readable — a drive not mounted, or the app not allowed to read it?)"
                     }${selected ? "\nClick to show every collection" : ""}`}
                     className={cn(
                       "w-5 h-2.5 rounded-full transition-colors",
@@ -1304,6 +1327,14 @@ export default function App() {
                 );
               })}
             </div>
+          )}
+          {offlineStop && (
+            <span
+              className="text-xs text-warn shrink-0"
+              title="Playback stopped: this collection's folder is not there (drive ejected, or the app may not read it). Reconnect it and press play."
+            >
+              {offlineStop} not found — stopped
+            </span>
           )}
 
           {/* Library search: filters Home and the Collection. */}
@@ -1397,6 +1428,14 @@ export default function App() {
           {scanning && (
             <span className="w-44 truncate text-right text-[11px] text-accent font-mono tabular-nums mr-1">
               {scanStatusText(progress)}
+            </span>
+          )}
+          {!scanning && scanError && (
+            <span
+              className="w-44 truncate text-right text-[11px] text-warn font-mono mr-1"
+              title={`Scan failed: ${scanError}`}
+            >
+              scan failed: {scanError}
             </span>
           )}
           <button
