@@ -108,12 +108,22 @@ interface LyricsEditorProps {
   initial: string;
   onSave: (text: string) => Promise<void>;
   onCancel: () => void;
+  /** What is being written, when it is not lyrics. */
+  noun?: string;
+  placeholder?: string;
 }
 
 // Type or paste lyrics for a track. Saving writes a `.lrc` beside the track
 // with the same name — no need to go and find the release folder. Plain text
 // is fine; lines stamped `[mm:ss.xx]` make it follow playback.
-export function LyricsEditor({ trackTitle, initial, onSave, onCancel }: LyricsEditorProps) {
+export function LyricsEditor({
+  trackTitle,
+  initial,
+  onSave,
+  onCancel,
+  noun = "Lyrics",
+  placeholder = "Paste or type the lyrics.\n\nPlain text is fine. Lines stamped like\n[01:23.45]words\nfollow along with playback.",
+}: LyricsEditorProps) {
   const [draft, setDraft] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -128,7 +138,7 @@ export function LyricsEditor({ trackTitle, initial, onSave, onCancel }: LyricsEd
     try {
       await onSave(draft);
     } catch (e) {
-      setError(String(e));
+      setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
     }
   };
@@ -136,7 +146,7 @@ export function LyricsEditor({ trackTitle, initial, onSave, onCancel }: LyricsEd
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-2">
       <div className="text-xs text-muted truncate" title={trackTitle}>
-        Lyrics for <span className="text-fg/80">{trackTitle}</span>
+        {noun} for <span className="text-fg/80">{trackTitle}</span>
       </div>
       <textarea
         ref={areaRef}
@@ -150,7 +160,7 @@ export function LyricsEditor({ trackTitle, initial, onSave, onCancel }: LyricsEd
           }
         }}
         spellCheck={false}
-        placeholder={"Paste or type the lyrics.\n\nPlain text is fine. Lines stamped like\n[01:23.45]words\nfollow along with playback."}
+        placeholder={placeholder}
         className="flex-1 min-h-0 w-full resize-none bg-surface/60 p-2 text-sm leading-relaxed text-fg placeholder:text-muted/60 outline-none focus:ring-1 focus:ring-accent/50"
       />
       {error && <div className="text-xs text-alert">{error}</div>}

@@ -17,7 +17,7 @@ suite's look and Nostr feed.
   filter + video-only), a Playlist that *is* the play queue, and a unified
   stage showing album art or live video plus a real-time spectrum visualizer.
 - Transport with shuffle, repeat (off/all/one), click-drag seek, spacebar
-  play/pause, and a BPM readout (aubio, cached).
+  play/pause, and a BPM readout (hand-set values only).
 - **Sticky now-playing**: playback is decoupled from the queue, so opening a
   saved playlist, editing the queue, or rescanning never interrupts the current
   track (audio or video) — it plays to its end unless you intervene.

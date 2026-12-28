@@ -7,7 +7,7 @@
 // Playback itself is done webview-side via HTMLMediaElement over the
 // asset protocol — no Rust playback command is needed.
 
-// External tools (ffmpeg/ffprobe/aubio) are resolved to an absolute path
+// External tools (ffmpeg/ffprobe) are resolved to an absolute path
 // before spawning — see tools.rs for why PATH alone is not enough.
 mod file_decoder;
 mod tools;
@@ -174,8 +174,7 @@ CREATE TABLE IF NOT EXISTS tracks (
   sample_rate INTEGER,
   bit_depth   INTEGER,
   is_video    INTEGER NOT NULL DEFAULT 0,
-  playable    INTEGER NOT NULL DEFAULT 1,
-  bpm         REAL
+  playable    INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album_id);
 CREATE INDEX IF NOT EXISTS idx_albums_artist ON albums(artist);
@@ -238,8 +237,6 @@ fn open(app: &AppHandle) -> Result<Connection, String> {
         "ALTER TABLE tracks ADD COLUMN playable INTEGER NOT NULL DEFAULT 1",
         [],
     );
-    // Migrate DBs created before `bpm` existed (populated lazily on play).
-    let _ = conn.execute("ALTER TABLE tracks ADD COLUMN bpm REAL", []);
     // Label / catalog are enrichment joined from ndisc's catalogue export, not
     // read from the files — only ~28% of them carry a label tag, where ndisc has
     // it for ~77% of the catalogue. Populated by apply_catalogue().
@@ -1206,54 +1203,6 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
     let mut n_videos = 0usize;
     let n_albums = albums.len();
 
-    // Carry cached BPM across the rebuild, keyed by path (ids are reassigned).
-    // BPM costs an aubio subprocess per track, so it accrues slowly over months
-    // of listening — silently discarding it on every rescan would mean it never
-    // accumulates. The file at a given path is the same file; its tempo did not
-    // change because we re-indexed.
-    let db_bpm: HashMap<String, f64> = {
-        let mut stmt = conn
-            .prepare("SELECT path, bpm FROM tracks WHERE bpm IS NOT NULL")
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)))
-            .map_err(|e| e.to_string())?;
-        rows.filter_map(|r| r.ok()).collect()
-    };
-
-    // The suite store is the durable copy and wins: it survives a lost
-    // library.db entirely, and it is where a human-tapped tempo lives (which
-    // must not be overwritten by whatever aubio last guessed into this DB).
-    // Per source: the store keys BPM by (source name, path inside it).
-    let mut stored_bpm: HashMap<String, f64> = HashMap::new();
-    for src in &scanned {
-        stored_bpm.extend(bpm_store_for_root(&src.name, &src.path));
-    }
-    let mut prior_bpm = db_bpm.clone();
-    prior_bpm.extend(stored_bpm.iter().map(|(k, v)| (k.clone(), *v)));
-
-    // Migration / repair: anything this DB knows that the store doesn't, push
-    // out. On the first scan after this change that hands the store every BPM
-    // earned so far; afterwards it's a no-op. Best-effort — a scan must not
-    // fail because the shared dir is unwritable.
-    let to_export: Vec<(String, f64, &str)> = db_bpm
-        .iter()
-        .filter(|(p, _)| !stored_bpm.contains_key(*p))
-        .map(|(p, b)| (p.clone(), *b, "aubio"))
-        .collect();
-    for src in &scanned {
-        let mine: Vec<(String, f64, &str)> = to_export
-            .iter()
-            .filter(|(p, _, _)| source_for_path(&scanned, p).map(|s| &s.name) == Some(&src.name))
-            .cloned()
-            .collect();
-        match bpm_store_put_many(&src.name, &src.path, &mine) {
-            Ok(n) if n > 0 => eprintln!("bpm store: exported {n} cached BPM value(s) for {}", src.name),
-            Err(e) => eprintln!("bpm store: export skipped for {} ({e})", src.name),
-            _ => {}
-        }
-    }
-
     {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         // Rebuild only what was scanned. A missing source's albums stay as they
@@ -1312,11 +1261,10 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
             let album_id = tx.last_insert_rowid();
             for t in &a.tracks {
                 let path = t.path.to_string_lossy().to_string();
-                let bpm = prior_bpm.get(&path).copied();
                 tx.execute(
                     "INSERT OR IGNORE INTO tracks
-                     (album_id, path, title, track_no, disc_no, duration, codec, sample_rate, bit_depth, is_video, playable, bpm)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                     (album_id, path, title, track_no, disc_no, duration, codec, sample_rate, bit_depth, is_video, playable)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                     params![
                         album_id,
                         path,
@@ -1329,7 +1277,6 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
                         t.bit_depth,
                         t.is_video as i64,
                         t.playable as i64,
-                        bpm,
                     ],
                 )
                 .map_err(|e| e.to_string())?;
@@ -2061,6 +2008,72 @@ async fn save_track_lyrics(path: String, text: String) -> Result<String, String>
     .map_err(|e| e.to_string())?
 }
 
+// --- Tracklists of DJ mixes (`<track stem>.ndj`, schema/ndj-v1.md) -----------
+
+/// The tracklist beside a mix, or `None` if it has none.
+#[tauri::command]
+async fn track_ndj(path: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let side = Path::new(&path).with_extension("ndj");
+        match fs::metadata(&side) {
+            Ok(m) if m.is_file() && m.len() <= LYRICS_MAX_BYTES => {}
+            _ => return Ok(None),
+        }
+        let bytes = fs::read(&side).map_err(|e| format!("{}: {e}", side.display()))?;
+        Ok(Some(decode_text(&bytes)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Write a mix's tracklist beside it. Like the lyrics, the place is derived from
+/// a track that exists, never taken from the webview.
+#[tauri::command]
+async fn save_track_ndj(path: String, text: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || write_ndj(Path::new(&path), &text))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Temp file and rename: this is saved on every mark, and a crash part way must
+/// not cost the times already there.
+fn write_ndj(track: &Path, text: &str) -> Result<(), String> {
+    if !track.is_file() {
+        return Err(format!("{}: no such track", track.display()));
+    }
+    let side = track.with_extension("ndj");
+    if side == track {
+        return Err("refusing to overwrite the track itself".to_string());
+    }
+    let tmp = track.with_extension("ndj.tmp");
+    let done = fs::write(&tmp, text).and_then(|_| fs::rename(&tmp, &side));
+    done.map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("{}: {e}", side.display())
+    })
+}
+
+#[cfg(test)]
+mod ndj_tests {
+    use super::*;
+
+    #[test]
+    fn writes_beside_the_track_and_only_there() {
+        let dir = std::env::temp_dir().join(format!("nplay-ndj-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("01 - Mix vol. 2.mp3");
+        assert!(write_ndj(&track, "x").is_err(), "no such track");
+        fs::write(&track, "audio").unwrap();
+        write_ndj(&track, "one\n").unwrap();
+        write_ndj(&track, "[00:00.00]one\n").unwrap();
+        assert_eq!(fs::read_to_string(dir.join("01 - Mix vol. 2.ndj")).unwrap(), "[00:00.00]one\n");
+        assert_eq!(fs::read_to_string(&track).unwrap(), "audio");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2, "no temp file left");
+        assert!(write_ndj(&dir.join("01 - Mix vol. 2.ndj"), "x").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
 /// Default folder for playlist files — the user's Strawberry playlist dir.
 #[tauri::command]
 fn default_playlist_dir(app: AppHandle) -> Result<String, String> {
@@ -2084,175 +2097,42 @@ fn library_db_path(app: AppHandle) -> Result<String, String> {
 //
 // `~/.local/share/ndisc-suite/bpm.json` — see schema/bpm-store-v1.md.
 //
-// nplay's `tracks.bpm` column is a *cache*: the table is wiped and rebuilt on
-// every scan, and it is keyed by absolute path. BPM, though, is expensive to
-// earn (an aubio subprocess per track, accruing over months of listening) and
-// — once a human has tapped it — is a fact about the recording, not about this
-// machine's index. So the durable copy lives beside the published manifest, in
-// the suite-shared dir, keyed by (root, relpath) per the suite's roots model.
-//
-// This file is deliberately a plain document rather than a second SQLite: it
-// exists to be *read by other apps* (nsmpl, which wants BPM; and later ndisc,
-// which already writes tags and can therefore make BPM portable by folding it
-// into the files themselves). Writing to it is best-effort throughout — a BPM
-// store failure must never break playback or a scan.
-const BPM_STORE_VERSION: u32 = 1;
-/// The suite's canonical name for the audio library root. `roots` records the
-/// absolute path it resolved to, so a consumer can rebuild absolute paths even
-/// if its own root differs.
+// nplay only *reads* it. It used to detect BPM itself, running aubio over the
+// whole file on first play; that froze the window (11 s for a 76-minute mix)
+// and the answer was a guess. What is shown now is only what a person asserted,
+// such as nsmpl's bar count on a cut loop. Detected values an older nplay left
+// in the store stay there, unshown and untouched.
+/// The suite's canonical name for the audio library root.
 const BPM_ROOT_NAME: &str = "music";
 
-/// The one *detected* source. Everything else is human-asserted.
+/// The one *detected* source. Everything else is human-asserted, including a
+/// source this build has never heard of.
 const SOURCE_DETECTED: &str = "aubio";
 
-/// May a value from `incoming` replace a stored value from `existing`?
-///
-/// Trust has two tiers, not a list of names. `aubio` is a **guess** — it has a
-/// known octave-error problem (half/double tempo). Anything a human asserted is
-/// **ground truth**: a tap, or nsmpl's bar-count on a cut loop (which derives
-/// the tempo by exact arithmetic from a known loop length, and is if anything
-/// better than a tap).
-///
-/// Deliberately phrased as *what a detection is allowed to overwrite*, rather
-/// than *is this source a tap*. A source this build has never heard of is then
-/// protected by **default** instead of by enumeration — which is precisely the
-/// bug in the first cut of this store, where the check was `source == "tap"`
-/// and a future `bars` value would have been silently clobbered by the next
-/// aubio run.
-fn bpm_may_overwrite(existing: &str, incoming: &str) -> bool {
-    if incoming == SOURCE_DETECTED {
-        // A detection may only ever replace another detection.
-        return existing == SOURCE_DETECTED;
-    }
-    // A human-asserted value may replace anything, including an older one.
-    true
-}
-
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Deserialize, Clone)]
 struct BpmEntry {
     bpm: f64,
-    /// `aubio` (detected) | `tap` | `bars` — open-ended. See
-    /// `bpm_may_overwrite`: precedence is by tier, not by name.
     source: String,
-    at: i64,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// The part of the store nplay reads: root name → relpath → entry.
+#[derive(Deserialize, Default)]
 struct BpmStore {
-    version: u32,
-    generated_at: i64,
-    /// root name → absolute path.
-    roots: BTreeMap<String, String>,
-    /// root name → relpath → entry. BTreeMap so the file has a stable order
-    /// and diffs cleanly.
+    #[serde(default)]
     entries: BTreeMap<String, BTreeMap<String, BpmEntry>>,
-}
-
-impl BpmStore {
-    fn empty() -> Self {
-        BpmStore {
-            version: BPM_STORE_VERSION,
-            generated_at: 0,
-            roots: BTreeMap::new(),
-            entries: BTreeMap::new(),
-        }
-    }
 }
 
 fn bpm_store_path() -> Result<PathBuf, String> {
     Ok(suite_shared_dir()?.join("bpm.json"))
 }
 
-fn now_unix() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
-/// Read the store. A missing file is the normal cold state, not an error; a
-/// corrupt one is treated as empty rather than blocking BPM entirely (the DB
-/// cache still works, and the next write rebuilds it).
+/// A missing or unreadable store is "no BPM known", never an error.
 fn load_bpm_store() -> BpmStore {
-    let Ok(path) = bpm_store_path() else {
-        return BpmStore::empty();
-    };
-    let Ok(text) = fs::read_to_string(&path) else {
-        return BpmStore::empty();
-    };
-    serde_json::from_str(&text).unwrap_or_else(|_| BpmStore::empty())
-}
-
-/// Write atomically (temp + rename) so a crash mid-write can't leave a
-/// half-written store behind — other apps read this file.
-fn save_bpm_store(store: &BpmStore) -> Result<(), String> {
-    let path = bpm_store_path()?;
-    let dir = path.parent().ok_or("bpm store has no parent dir")?;
-    fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    let json = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, json).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    fs::rename(&tmp, &path).map_err(|e| format!("rename {}: {e}", path.display()))?;
-    Ok(())
-}
-
-/// Fold a batch of (absolute path, bpm, source) into the store in one
-/// read-modify-write. Batched deliberately: a per-track load+save would be
-/// quadratic over an 18k-track backfill.
-fn bpm_store_put_many(
-    root_name: &str,
-    root: &str,
-    items: &[(String, f64, &str)],
-) -> Result<usize, String> {
-    if items.is_empty() {
-        return Ok(0);
-    }
-    let mut store = load_bpm_store();
-    let root_path = Path::new(root);
-    let table = store
-        .entries
-        .entry(root_name.to_string())
-        .or_default();
-
-    let now = now_unix();
-    let mut written = 0usize;
-    for (abs, bpm, source) in items {
-        // Anything outside the root has no stable (root, relpath) identity, so
-        // it simply isn't representable here — skip rather than invent a key.
-        let Ok(rel) = Path::new(abs).strip_prefix(root_path) else {
-            continue;
-        };
-        let key = rel.to_string_lossy().to_string();
-        if let Some(existing) = table.get(&key) {
-            if !bpm_may_overwrite(&existing.source, source) {
-                continue;
-            }
-            // Unchanged — don't churn `at` (and don't dirty the file).
-            if existing.bpm == *bpm && existing.source == *source {
-                continue;
-            }
-        }
-        table.insert(
-            key,
-            BpmEntry {
-                bpm: *bpm,
-                source: (*source).to_string(),
-                at: now,
-            },
-        );
-        written += 1;
-    }
-    if written == 0 {
-        return Ok(0);
-    }
-    store
-        .roots
-        .insert(root_name.to_string(), root.to_string());
-    store.version = BPM_STORE_VERSION;
-    store.generated_at = now;
-    save_bpm_store(&store)?;
-    Ok(written)
+    bpm_store_path()
+        .ok()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
 }
 
 /// The stored entry for one absolute path, source and all.
@@ -2266,178 +2146,32 @@ fn bpm_store_entry(root_name: &str, root: &str, abs: &str) -> Option<BpmEntry> {
         .cloned()
 }
 
-/// Every stored BPM for `root`, as absolute path → bpm — the shape the scanner
-/// wants when re-seeding the rebuilt `tracks` table.
-fn bpm_store_for_root(root_name: &str, root: &str) -> HashMap<String, f64> {
-    let store = load_bpm_store();
-    let Some(table) = store.entries.get(root_name) else {
-        return HashMap::new();
-    };
-    let root_path = Path::new(root);
-    table
-        .iter()
-        .map(|(rel, e)| {
-            (
-                root_path.join(rel).to_string_lossy().to_string(),
-                e.bpm,
-            )
-        })
-        .collect()
-}
-
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct BpmStoreStats {
-    path: String,
-    entries: usize,
-    tapped: usize,
-    exists: bool,
-}
-
-#[tauri::command]
-fn bpm_store_stats() -> Result<BpmStoreStats, String> {
-    let path = bpm_store_path()?;
-    let store = load_bpm_store();
-    // Every source's table, not only the main library's.
-    let all = store.entries.values().flat_map(|t| t.values());
-    let (entries, tapped) = all.fold((0, 0), |(n, t), e| (n + 1, t + (e.source == "tap") as usize));
-    Ok(BpmStoreStats {
-        path: path.to_string_lossy().to_string(),
-        entries,
-        tapped,
-        exists: path.exists(),
-    })
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct TrackBpm {
     bpm: f64,
-    /// `aubio` (detected — a guess, hence the UI's `?`) | `tap` | `bars`
-    /// (human-asserted — ground truth). The number alone is not enough: a
-    /// hand-derived tempo and a machine guess deserve to read differently.
+    /// Who asserted it: `bars` (nsmpl) or `tap`. Never the detected `aubio`.
     source: String,
 }
 
-/// BPM for a track. Consults the suite store first (a human-asserted value
-/// wins), then this DB's cache, then falls back to detecting it with `aubio
-/// tempo` and caching the result. `Ok(None)` when it can't be determined
-/// (aubio not installed, too few beats, …) so the UI can show nothing rather
-/// than an error. Runs off the webview thread like the other sync commands, so
-/// the ~1–3s first analysis doesn't stall playback.
+/// A track's hand-set BPM from the suite store, or `None`. Off the main thread:
+/// the store is one JSON file for the whole library.
 #[tauri::command]
-fn track_bpm(app: AppHandle, id: i64) -> Result<Option<TrackBpm>, String> {
-    let conn = open(&app)?;
-    let (path, cached): (String, Option<f64>) = conn
-        .query_row(
-            "SELECT path, bpm FROM tracks WHERE id = ?1",
-            params![id],
-            |r| Ok((r.get(0)?, r.get::<_, Option<f64>>(1)?)),
-        )
-        .map_err(|e| e.to_string())?;
-    // The store keys BPM by source: find the one this track lives under.
-    let sources = library_sources_for(&app);
-    let (root_name, root) = source_for_path(&sources, &path)
-        .map(|s| (s.name.clone(), s.path.clone()))
-        .unwrap_or_else(|| (BPM_ROOT_NAME.to_string(), read_music_root(&app)));
-
-    // The suite store is consulted BEFORE this DB's own cache, because a
-    // human-asserted value (nsmpl's bar-derived BPM, or a tap) outranks
-    // anything we detected — including a stale aubio number already sitting in
-    // `tracks.bpm` from a previous play. Without this, the store would be
-    // correctly *protected* from being overwritten and yet never *read*, so
-    // nplay would keep showing aubio's guess for a track the user had
-    // hand-corrected in nsmpl, until the next full rescan. The write side alone
-    // does not make the round trip work.
-    let stored = bpm_store_entry(&root_name, &root, &path);
-    if let Some(e) = &stored {
-        if e.source != SOURCE_DETECTED {
-            // Fold it into the cache so the rest of the app agrees.
-            let _ = conn.execute(
-                "UPDATE tracks SET bpm = ?1 WHERE id = ?2",
-                params![e.bpm, id],
-            );
-            return Ok(Some(TrackBpm {
-                bpm: e.bpm,
-                source: e.source.clone(),
-            }));
-        }
-    }
-    if let Some(b) = cached {
-        // A cached number with no store entry can only have come from aubio —
-        // this DB has never had any other way of producing one.
-        let source = stored
-            .map(|e| e.source)
-            .unwrap_or_else(|| SOURCE_DETECTED.to_string());
-        return Ok(Some(TrackBpm { bpm: b, source }));
-    }
-    // aubio reads FLAC/MP3/… (and a video's audio track) directly — no
-    // transcode needed for whole-file analysis.
-    let bpm = match compute_bpm(&path) {
-        Ok(v) => v,
-        Err(_) => return Ok(None),
-    };
-    let _ = conn.execute("UPDATE tracks SET bpm = ?1 WHERE id = ?2", params![bpm, id]);
-    // Durable copy. Best-effort: if the shared dir is unwritable we still have
-    // the DB cache, and playback must not care.
-    let _ = bpm_store_put_many(&root_name, &root, &[(path, bpm, SOURCE_DETECTED)]);
-    Ok(Some(TrackBpm {
-        bpm,
-        source: SOURCE_DETECTED.to_string(),
-    }))
-}
-
-/// Run `aubio tempo` on a file and return a whole-number BPM. aubio 0.4.x
-/// prints a single `"<bpm> bpm"` summary line; older/other builds stream one
-/// beat timestamp per line — handle both (summary first, else 60 / median
-/// inter-beat interval, robust to a stray missed/extra beat).
-fn compute_bpm(path: &str) -> Result<f64, String> {
-    if !Path::new(path).is_file() {
-        return Err(format!("not a file: {path}"));
-    }
-    let output = tools::command("aubio")?
-        .args(["tempo", path])
-        .output()
-        .map_err(|e| format!("aubio launch failed: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "aubio failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-
-    // Summary form: a "<bpm> bpm" line (aubio 0.4.x default).
-    for line in stdout.lines() {
-        let l = line.trim();
-        if l.ends_with("bpm") {
-            if let Some(v) = l
-                .split_whitespace()
-                .next()
-                .and_then(|t| t.parse::<f64>().ok())
-            {
-                if v > 0.0 {
-                    return Ok(v.round());
-                }
-            }
-        }
-    }
-
-    // Stream form: one beat timestamp (seconds) per line → 60 / median.
-    let beats: Vec<f64> = stdout
-        .lines()
-        .filter_map(|l| l.trim().parse::<f64>().ok())
-        .collect();
-    if beats.len() < 2 {
-        return Err(format!("no bpm summary / too few beats ({})", beats.len()));
-    }
-    let mut intervals: Vec<f64> = beats.windows(2).map(|w| w[1] - w[0]).collect();
-    intervals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let median = intervals[intervals.len() / 2];
-    if median <= 0.0 {
-        return Err("median beat interval is zero".into());
-    }
-    Ok((60.0 / median).round())
+async fn track_bpm(app: AppHandle, id: i64) -> Result<Option<TrackBpm>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path: String = open(&app)?
+            .query_row("SELECT path FROM tracks WHERE id = ?1", params![id], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        // The store keys BPM by source: find the one this track lives under.
+        let sources = library_sources_for(&app);
+        let (root_name, root) = source_for_path(&sources, &path)
+            .map(|s| (s.name.clone(), s.path.clone()))
+            .unwrap_or_else(|| (BPM_ROOT_NAME.to_string(), read_music_root(&app)));
+        Ok(bpm_store_entry(&root_name, &root, &path)
+            .filter(|e| e.source != SOURCE_DETECTED)
+            .map(|e| TrackBpm { bpm: e.bpm, source: e.source }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // ---- native audio playback (rodio) ---------------------------------------
@@ -2695,6 +2429,13 @@ fn audio_seek(state: State<AudioState>, seconds: f64) -> Result<(), String> {
 #[tauri::command]
 fn audio_set_volume(state: State<AudioState>, volume: f32) -> Result<(), String> {
     send(&state, AudioCmd::SetVolume(volume))
+}
+
+/// Just the position, for marking a tracklist. Not `audio_status`: reading that
+/// clears its error flag, which belongs to the poll.
+#[tauri::command]
+fn audio_position(state: State<AudioState>) -> u64 {
+    state.shared.position_ms.load(Ordering::Relaxed)
 }
 
 #[derive(Serialize)]
@@ -3156,10 +2897,11 @@ pub fn run() {
             write_text_file,
             track_lyrics,
             save_track_lyrics,
+            track_ndj,
+            save_track_ndj,
             default_playlist_dir,
             library_db_path,
             track_bpm,
-            bpm_store_stats,
             library_health,
             acknowledge_files,
             audio_play,
@@ -3170,44 +2912,12 @@ pub fn run() {
             audio_seek,
             audio_set_volume,
             audio_status,
+            audio_position,
             audio_spectrum,
             media_base
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // The store exists so that a hand-earned BPM outlives a machine guess.
-    // These pin that rule down.
-    #[test]
-    fn detection_may_replace_a_detection() {
-        assert!(bpm_may_overwrite("aubio", "aubio"));
-    }
-
-    #[test]
-    fn detection_may_not_clobber_a_human() {
-        assert!(!bpm_may_overwrite("tap", "aubio"));
-        assert!(!bpm_may_overwrite("bars", "aubio"));
-    }
-
-    #[test]
-    fn detection_may_not_clobber_a_source_it_has_never_heard_of() {
-        // The bug this rule replaces: protecting "tap" *by name* left every
-        // future source unprotected. Unknown sources must be safe by default.
-        assert!(!bpm_may_overwrite("some-future-source", "aubio"));
-    }
-
-    #[test]
-    fn a_human_may_replace_anything() {
-        assert!(bpm_may_overwrite("aubio", "tap"));
-        assert!(bpm_may_overwrite("bars", "tap"));
-        assert!(bpm_may_overwrite("tap", "bars"));
-        assert!(bpm_may_overwrite("tap", "tap"));
-    }
 }
 
 #[cfg(test)]

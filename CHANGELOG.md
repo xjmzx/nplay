@@ -5,6 +5,26 @@ siblings (ndisc / ndisc.view / glmps), nplay is a local player and **not** a
 participant in the ndisc Nostr wire contract, so it tracks a single axis: this
 app's own semver, below.
 
+## Unreleased
+
+### Added — tracklists for DJ mixes
+
+A mix with a tracklist next to it — `<file name>.ndj` — shows it in the
+now-playing column: the current track is lit and clicking a timed one jumps to
+it. "add tracklist" starts one from pasted text; tracks need no times to begin
+with.
+
+**Mark** sets the times by ear: press M as each track comes in, `,` and `.` to
+move the last mark half a second, U to undo. Each mark is saved at once. The
+format is in `schema/ndj-v1.md`.
+
+### Removed — BPM detection
+
+nplay ran aubio over the whole of every new track, on the thread that draws the
+window. A 76-minute mix froze the app for 11 seconds or more. A BPM set by hand
+in nsmpl is still shown; detected ones no longer are, and aubio is no longer
+needed.
+
 ## 0.8.0 — 2026-12-10
 
 ### Changed — every control in the top bar, more room for the panels

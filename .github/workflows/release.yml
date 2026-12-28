@@ -146,9 +146,9 @@ jobs:
       # play local media. WKWebView differs. The build is expected to
       # succeed; playback needs a real run.
       #
-      # ffmpeg / aubio stay runtime tools the user installs, as on Linux —
+      # ffmpeg stays a runtime tool the user installs, as on Linux —
       # but a Finder-launched .app inherits a minimal PATH without
-      # /opt/homebrew/bin, so they will not resolve until that is fixed.
+      # /opt/homebrew/bin, so it will not resolve until that is fixed.
       - name: Build Tauri bundle (.dmg)
         run: npm run tauri build -- --bundles dmg
 

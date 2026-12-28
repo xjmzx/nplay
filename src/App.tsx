@@ -13,6 +13,7 @@ import {
   Home,
   LayoutGrid,
   ListMusic,
+  ListOrdered,
   ListPlus,
   Loader2,
   Music,
@@ -43,6 +44,8 @@ import {
 } from "./components/HomeSizeToggle";
 import { NowPlaying } from "./components/NowPlaying";
 import { Lyrics, LyricsEditor } from "./components/Lyrics";
+import { Tracklist } from "./components/Tracklist";
+import { formatNdj, importNdj, outOfOrder } from "./lib/ndj";
 import { PlayerBar } from "./components/PlayerBar";
 import { Playlist, type PlaylistSortKey } from "./components/Playlist";
 import { ScanProgressBar, scanStatusText } from "./components/ScanProgressBar";
@@ -57,6 +60,7 @@ import {
   audioSeek,
   audioSetVolume,
   audioStatus,
+  audioPosition,
   audioStop,
   defaultPlaylistDir,
   getConfig,
@@ -76,6 +80,8 @@ import {
   trackLyrics,
   saveTrackLyrics,
   type LyricsFile,
+  trackNdj,
+  saveTrackNdj,
   tracksByPaths,
   writeTextFile,
   type Album,
@@ -393,9 +399,7 @@ export default function App() {
     [manualOrder, sortKey, albumById],
   );
 
-  // BPM for the current track — reset on track change, then filled in lazily.
-  // Carries its `source`, so the UI can tell a machine guess (aubio) from a
-  // tempo a human asserted in nsmpl.
+  // The current track's hand-set BPM, if it has one in the suite store.
   const [bpm, setBpm] = useState<TrackBpm | null>(null);
   useEffect(() => {
     setBpm(null);
@@ -425,7 +429,58 @@ export default function App() {
     title: string;
     initial: string;
   } | null>(null);
-  const lyricsOpen = lyricsEdit !== null || (lyrics !== null && !lyricsCollapsed);
+  // The tracklist of a DJ mix (`<track>.ndj`, schema/ndj-v1.md). It takes the
+  // lyrics' place in the panel: a mix has one or the other.
+  const [ndj, setNdj] = useState<{ track: string; text: string } | null>(null);
+  const [ndjEdit, setNdjEdit] = useState<{
+    path: string;
+    title: string;
+    initial: string;
+  } | null>(null);
+  // Bumped when the text editor saves, so the list starts again from the file.
+  const [ndjVersion, setNdjVersion] = useState(0);
+  const sheetEdit = lyricsEdit !== null || ndjEdit !== null;
+  const hasSheet = sheetEdit || lyrics !== null || ndj !== null;
+  const lyricsOpen = sheetEdit || (hasSheet && !lyricsCollapsed);
+  const startNdjEdit = () => {
+    if (!current) return;
+    // A `.txt` beside a mix is most likely its tracklist: start from it.
+    const initial = ndj?.text ?? lyrics?.text ?? "";
+    setNdjEdit({ path: current.path, title: current.title, initial });
+    setOvLyrics(true);
+  };
+  const saveNdj = async (track: string, text: string) => {
+    await saveTrackNdj(track, text);
+    setNdj((was) => (was?.track === track ? { track, text } : was));
+  };
+  const saveNdjEdit = async (text: string) => {
+    if (!ndjEdit) return;
+    const doc = importNdj(text);
+    const wrong = outOfOrder(doc.cues);
+    if (wrong >= 0) throw new Error(`Track ${wrong + 1} starts before the track above it.`);
+    const body = formatNdj(doc);
+    await saveTrackNdj(ndjEdit.path, body);
+    if (current?.path === ndjEdit.path) {
+      setNdj({ track: ndjEdit.path, text: body });
+      setNdjVersion((v) => v + 1);
+      setLyricsCollapsed(false);
+    }
+    setNdjEdit(null);
+  };
+  useEffect(() => {
+    setNdj(null);
+    const path = current?.path;
+    if (!path) return;
+    let alive = true;
+    trackNdj(path)
+      .then((text) => {
+        if (alive && text !== null) setNdj({ track: path, text });
+      })
+      .catch((e) => console.error("tracklist", e));
+    return () => {
+      alive = false;
+    };
+  }, [current?.path]);
   const startLyricsEdit = () => {
     if (!current) return;
     setLyricsEdit({ path: current.path, title: current.title, initial: lyrics?.text ?? "" });
@@ -966,6 +1021,12 @@ export default function App() {
       audioSeek(t).catch(() => {});
     }
     setCurrentTime(t);
+  }
+
+  // The position this instant, for marking: the polled one is up to 250 ms old.
+  async function positionNow(): Promise<number> {
+    if (currentIsPlayableVideo) return videoElRef.current?.currentTime ?? currentTime;
+    return (await audioPosition()) / 1000;
   }
 
   function changeVolume(v: number) {
@@ -1708,17 +1769,24 @@ export default function App() {
               elRef={videoElRef}
               bpm={bpm}
               compact={npShown && lyricsOpen}
-              onAddLyrics={current && !lyrics && !lyricsEdit ? startLyricsEdit : undefined}
+              onAddLyrics={current && !hasSheet ? startLyricsEdit : undefined}
+              onAddTracklist={current && !ndj && !sheetEdit ? startNdjEdit : undefined}
             />
           </Section>
           {/* Lyrics appear only for a track that has a sidecar file (or while
               one is being written). Docked, open lyrics halve the art and
               stand in for the spectrum; their header collapses them. Floating,
               they are their own card part, closed from the bottom bar. */}
-          {(lyrics || lyricsEdit) && (!stageFloating || ovLyrics || lyricsEdit) && (
+          {hasSheet && (!stageFloating || ovLyrics || sheetEdit) && (
             <Section
-              title={lyrics ? `Lyrics — ${lyrics.path.split(/[\\/]/).pop()}` : "Lyrics"}
-              icon={<MicVocal size={15} />}
+              title={
+                ndj || ndjEdit
+                  ? "Tracklist"
+                  : lyrics
+                    ? `Lyrics — ${lyrics.path.split(/[\\/]/).pop()}`
+                    : "Lyrics"
+              }
+              icon={ndj || ndjEdit ? <ListOrdered size={15} /> : <MicVocal size={15} />}
               iconOnly
               elastic={stageFloating || lyricsOpen}
               className={
@@ -1731,14 +1799,24 @@ export default function App() {
               // Collapsing mid-edit would hide a draft; the editor has its
               // own Cancel.
               onTitleClick={
-                lyricsEdit
+                sheetEdit
                   ? undefined
                   : stageFloating
                     ? () => setOvLyrics(false)
                     : () => setLyricsCollapsed(!lyricsCollapsed)
               }
             >
-              {lyricsEdit ? (
+              {ndjEdit ? (
+                <LyricsEditor
+                  key={`ndj:${ndjEdit.path}`}
+                  noun="Tracklist"
+                  placeholder={"One track per line, in the order played.\n\nTimes are optional:\n[04:12.00]artist - title"}
+                  trackTitle={ndjEdit.title}
+                  initial={ndjEdit.initial}
+                  onSave={saveNdjEdit}
+                  onCancel={() => setNdjEdit(null)}
+                />
+              ) : lyricsEdit ? (
                 <LyricsEditor
                   key={lyricsEdit.path}
                   trackTitle={lyricsEdit.title}
@@ -1746,6 +1824,19 @@ export default function App() {
                   onSave={saveLyricsEdit}
                   onCancel={() => setLyricsEdit(null)}
                 />
+              ) : ndj ? (
+                (stageFloating || lyricsOpen) && (
+                  <Tracklist
+                    key={`${ndj.track}:${ndjVersion}`}
+                    text={ndj.text}
+                    currentTime={currentTime}
+                    duration={duration}
+                    getPosition={positionNow}
+                    onSeek={seek}
+                    onSave={(text) => saveNdj(ndj.track, text)}
+                    onEdit={startNdjEdit}
+                  />
+                )
               ) : (
                 (stageFloating || lyricsOpen) &&
                 lyrics && (
@@ -1801,14 +1892,14 @@ export default function App() {
               >
                 {currentIsPlayableVideo ? <Film size={13} /> : <ImageIcon size={13} />}
               </button>
-              {(lyrics || lyricsEdit) && (
+              {hasSheet && (
                 <button
                   onClick={() => setOvLyrics(!ovLyrics)}
-                  title={ovLyrics ? "Hide the lyrics" : "Show the lyrics"}
+                  title={`${ovLyrics ? "Hide" : "Show"} the ${ndj || ndjEdit ? "tracklist" : "lyrics"}`}
                   aria-pressed={ovLyrics}
                   className={ovBtn(ovLyrics)}
                 >
-                  <MicVocal size={13} />
+                  {ndj || ndjEdit ? <ListOrdered size={13} /> : <MicVocal size={13} />}
                 </button>
               )}
               <button

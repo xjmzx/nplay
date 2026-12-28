@@ -38,8 +38,11 @@ covers read via `lofty`.
 - **Playlists** — a working playlist that auto-persists by path, with
   Strawberry-compatible `.xspf` load / save and drag-reorder.
 - **Queue** — the current play order; click to jump.
-- **BPM** — per-track BPM (`track_bpm`) read from the suite-shared
-  `bpm.json` store, with an aubio fallback.
+- **Tracklists** — a DJ mix with an `.ndj` file beside it shows which track is
+  playing and jumps between them; times can be marked by ear while listening
+  ([`schema/ndj-v1.md`](schema/ndj-v1.md)).
+- **BPM** — shown when one was set by hand in nsmpl, read from the suite-shared
+  `bpm.json` store. nplay detects none itself.
 - **Library health** — flags unplayable / undecodable formats with an
   acknowledge action (`library_health`).
 - **Current** — a read view of the suite's Nostr `feed.v1` stream

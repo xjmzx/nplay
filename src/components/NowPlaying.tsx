@@ -1,5 +1,5 @@
 import { useEffect, useState, type RefObject } from "react";
-import { Film, Maximize2, MicVocal, Music4 } from "lucide-react";
+import { Film, Maximize2, ListOrdered, MicVocal, Music4 } from "lucide-react";
 import { cn } from "../lib/cn";
 import {
   fileSrc,
@@ -29,6 +29,8 @@ interface NowPlayingProps {
   compact?: boolean;
   /** Offered when the track has no lyrics file yet: start one. */
   onAddLyrics?: () => void;
+  /** Offered when the track has no `.ndj` tracklist yet: start one. */
+  onAddTracklist?: () => void;
 }
 
 // The unified stage: the media square shows album art for audio and the live
@@ -46,6 +48,7 @@ export function NowPlaying({
   bpm,
   compact,
   onAddLyrics,
+  onAddTracklist,
 }: NowPlayingProps) {
   const cover = album?.coverPath ?? null;
   const [errored, setErrored] = useState<string | null>(null);
@@ -194,42 +197,15 @@ export function NowPlaying({
                   <span className="text-fg/80">{s}</span>
                 </span>
               ))}
-              {/* A detected BPM is a *guess* — aubio has a known octave-error
-                  problem (half/double tempo) — so it is marked `?` and shown
-                  muted. A human-asserted one (nsmpl's bar-derived `bars`, or a
-                  tap) is ground truth and reads in full mauve. The number alone
-                  would flatten that distinction, which is the whole reason the
-                  suite tracks a source at all. */}
-              {bpm != null &&
-                (() => {
-                  const guess = bpm.source === "aubio";
-                  return (
-                    <span
-                      title={
-                        guess
-                          ? `${bpm.bpm} BPM — detected by aubio, so treat it as a guess (it commonly locks onto half or double the real tempo). Cut a loop in nsmpl and pin the bar count to replace it with an exact figure.`
-                          : `${bpm.bpm} BPM — asserted by you (${bpm.source}), not detected. aubio can never overwrite this.`
-                      }
-                      className={cn(
-                        "px-1.5 py-0.5",
-                        guess
-                          ? "bg-mauve/10 text-mauve/70"
-                          : "bg-mauve/15 text-mauve",
-                      )}
-                    >
-                      {bpm.bpm}
-                      {guess && <span className="text-muted/80">?</span>}
-                      <span
-                        className={cn(
-                          "ml-1 text-[10px]",
-                          guess ? "text-mauve/50" : "text-mauve/70",
-                        )}
-                      >
-                        BPM
-                      </span>
-                    </span>
-                  );
-                })()}
+              {bpm != null && (
+                <span
+                  title={`${bpm.bpm} BPM, set by hand (${bpm.source})`}
+                  className="px-1.5 py-0.5 bg-mauve/15 text-mauve"
+                >
+                  {bpm.bpm}
+                  <span className="ml-1 text-[10px] text-mauve/70">BPM</span>
+                </span>
+              )}
             </div>
           )}
           {onAddLyrics && (
@@ -239,6 +215,18 @@ export function NowPlaying({
               className="mt-2 inline-flex items-center gap-1 text-[11px] text-muted/70 hover:text-accent transition-colors"
             >
               <MicVocal size={12} /> add lyrics
+            </button>
+          )}
+          {onAddTracklist && (
+            <button
+              onClick={onAddTracklist}
+              title="For a DJ mix: add its tracklist, saved as an .ndj file beside it"
+              className={cn(
+                "mt-2 inline-flex items-center gap-1 text-[11px] text-muted/70 hover:text-accent transition-colors",
+                onAddLyrics && "ml-3",
+              )}
+            >
+              <ListOrdered size={12} /> add tracklist
             </button>
           )}
           {track.isVideo && !showVideo && (

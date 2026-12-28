@@ -6,6 +6,11 @@ A **suite-shared document**, sitting beside ndisc's `published.json` in the same
 `ndisc-suite` dir. It is not app data: the entire point is that the other apps
 can read it.
 
+> **2026-12-29:** nplay no longer detects BPM or writes to this store. It reads
+> human-asserted entries only and ignores `aubio` ones, which stay in the file as
+> they were. nsmpl is the only writer now. What follows describes the design
+> as it was first built.
+
 ## Why it exists
 
 nplay's `tracks.bpm` column is a **cache**. The `tracks` table is wiped and

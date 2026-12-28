@@ -58,7 +58,7 @@ VER=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
 echo "Installed + relaunched: /Applications/$APP_NAME (v$VER)"
 
 echo
-echo "Note: this app shells out to ffmpeg and aubio. An app launched"
-echo "from Finder does not inherit your shell PATH, so these are resolved by"
-echo "absolute path (see src-tauri/src/tools.rs). If one is installed somewhere"
+echo "Note: this app shells out to ffmpeg. An app launched"
+echo "from Finder does not inherit your shell PATH, so it is resolved by"
+echo "absolute path (see src-tauri/src/tools.rs). If it is installed somewhere"
 echo "unusual, set NDISC_TOOL_FFMPEG=/full/path/to/ffmpeg and relaunch."

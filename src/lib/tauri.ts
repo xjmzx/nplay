@@ -249,31 +249,22 @@ export function libraryDbPath(): Promise<string> {
 
 export interface TrackBpm {
   bpm: number;
-  /** "aubio" = detected (a guess — the UI marks it `?`); "tap" / "bars" =
-   *  human-asserted ground truth, which aubio can never overwrite. */
+  /** Who asserted it: "bars" (nsmpl's bar count on a cut loop) or "tap". */
   source: string;
 }
 
-/** BPM for a track: the suite store's human-asserted value if there is one,
- *  else this app's cache, else detected with aubio and cached. Resolves null
- *  when it can't be determined (aubio missing / undetectable). */
+/** A track's hand-set BPM from the suite store, or null. nplay detects none. */
 export function trackBpm(id: number): Promise<TrackBpm | null> {
   return invoke("track_bpm", { id });
 }
 
-export interface BpmStoreStats {
-  /** ~/.local/share/ndisc-suite/bpm.json */
-  path: string;
-  entries: number;
-  /** How many were confirmed by a human tap rather than detected. */
-  tapped: number;
-  exists: boolean;
+/** The `.ndj` tracklist beside a mix, or null when it has none. */
+export function trackNdj(path: string): Promise<string | null> {
+  return invoke("track_ndj", { path });
 }
 
-/** The suite-shared BPM store — the durable copy, keyed by (root, relpath).
- *  The DB column is only a cache of it; this survives a wipe-and-rebuild. */
-export function bpmStoreStats(): Promise<BpmStoreStats> {
-  return invoke("bpm_store_stats");
+export function saveTrackNdj(path: string, text: string): Promise<void> {
+  return invoke("save_track_ndj", { path, text });
 }
 
 /** Open the OS file manager with the given file selected. */
@@ -340,6 +331,11 @@ export function audioSetVolume(volume: number): Promise<void> {
 }
 export function audioStatus(): Promise<AudioStatus> {
   return invoke("audio_status");
+}
+
+/** The playback position alone, in ms, read when asked. */
+export function audioPosition(): Promise<number> {
+  return invoke("audio_position");
 }
 
 /** Latest spectrum bar magnitudes (0..1), recomputed in Rust ~30×/s. The
