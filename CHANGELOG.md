@@ -5,7 +5,7 @@ siblings (ndisc / ndisc.view / glmps), nplay is a local player and **not** a
 participant in the ndisc Nostr wire contract, so it tracks a single axis: this
 app's own semver, below.
 
-## Unreleased
+## 0.9.0 — 2026-12-29
 
 ### Added — tracklists for DJ mixes
 
@@ -26,6 +26,12 @@ track playing.
 The progress bar has a tick where each timed track starts, taller for the one
 playing.
 
+### Added — covers from a separate folder
+
+A `roots.json` source can name a `covers` folder: a mirror of its tree holding
+each release's cover, for a library whose own folders have no images. An image
+in the release folder still comes first, and an embedded picture last.
+
 ### Changed — a taller bottom bar
 
 The bar is taller and easier to hit, and keeps one height whichever panels are
@@ -35,6 +41,13 @@ open.
 
 - Times past an hour no longer run under the progress bar or against the volume
   icon.
+- Playing an `.m4a` no longer stops all audio until nplay is reopened. ALAC
+  plays too, and one bad file now fails only its own track.
+- Seeking works in a FLAC that has no seek table.
+- A source on a removable drive keeps its albums when the drive is missing,
+  empty or unreadable. If the drive goes away during playback, nplay stops and
+  says so instead of failing through the whole queue.
+- A failed scan shows its error beside the scan button.
 
 ### Removed — BPM detection
 
