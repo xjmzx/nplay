@@ -27,6 +27,12 @@
      the suite reference. */
   --c-medium: 74 222 128;
 
+  /* The sound picture on the progress bar: bass, middle and treble, added
+     together, so a balance usual for the mix comes out pale. Same in every theme. */
+  --c-sound-low: 235 50 50;
+  --c-sound-mid: 45 215 60;
+  --c-sound-high: 50 70 250;
+
   /* Genre palette — copied verbatim from ndisc (src/index.css), which shares it
      with glmps + nview. Used by the cover marks' genre dots. Mid-saturation
      hues that sit alongside the system tokens above without competing with

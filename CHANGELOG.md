@@ -5,6 +5,50 @@ siblings (ndisc / ndisc.view / glmps), nplay is a local player and **not** a
 participant in the ndisc Nostr wire contract, so it tracks a single axis: this
 app's own semver, below.
 
+## Unreleased
+
+### Added — a mark on every track of a mix
+
+Each track in a mix's tracklist has a mark beside it, and so has the playing
+track when the panel is collapsed.
+
+- **A disc: it is in your library.** Hover for the release, with its label and
+  catalogue number where ndisc has them. Artist and title must both match:
+  another remix does not count, and nor does "untitled".
+- **A star: it is not.** Click to fill it, to remember the track or look for it
+  later. A named track is starred in every mix that plays it; an unknown one
+  ("ID - ID") only on that line. When a starred track reaches your library, the
+  disc takes over.
+
+Stars are kept in nplay's library, not in the `.ndj` file, and are not
+published.
+
+### Added — see the mix, and mark it on the bar
+
+The progress bar of a mix with a tracklist is now a picture of its sound: tall
+where it is loud, coloured by bass (red), middle (green) and treble (blue). A
+change of colour is often one track giving way to another. It takes a few
+seconds the first time, in the background, and is kept after that. It needs
+ffmpeg.
+
+While marking, a lane opens above it:
+
+- **Click the lane** to mark the next track there. It plays from just before, so
+  you hear whether it is right.
+- **Drag a number** to move that track, or click it to hear it come in.
+- **Track 1 at 0:00** is offered until track 1 has a time: one click, or `0`,
+  confirms it.
+- **The small diamonds are suggestions**, where the sound changes most. Many are
+  wrong; ignore those.
+
+`M`, `,` `.` and `U` work as before.
+
+The button by the volume draws the picture in grey, or less bright.
+
+### Added — skip keys
+
+Left and right skip 5 seconds, with Shift 30.
+
 ## 0.9.0 — 2026-12-29
 
 ### Added — tracklists for DJ mixes

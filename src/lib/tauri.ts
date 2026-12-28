@@ -267,6 +267,52 @@ export function saveTrackNdj(path: string, text: string): Promise<void> {
   return invoke("save_track_ndj", { path, text });
 }
 
+/** A release in the library that holds a tracklist's track. */
+export interface Owned {
+  artist: string;
+  album: string;
+  /** From ndisc's catalogue, where it has them. */
+  label: string | null;
+  catalog: string | null;
+}
+
+/** One line of a mix's tracklist. `artist` is empty when the line has none. */
+export interface CueLine {
+  artist: string;
+  title: string;
+  index: number;
+}
+
+/** What the user has to do with a track of a mix: the releases in the library
+ *  that hold it (exact matches only), and whether they starred it. */
+export interface CueMark {
+  owned: Owned[];
+  starred: boolean;
+}
+
+export function cueMarks(mix: string, lines: CueLine[]): Promise<CueMark[]> {
+  return invoke("cue_marks", { mix, lines });
+}
+
+export function setCueStar(mix: string, line: CueLine, on: boolean): Promise<void> {
+  return invoke("set_cue_star", { mix, line, on });
+}
+
+/** The sound of a mix over its length, for the progress bar. */
+export interface SoundShape {
+  /** Seconds from one step to the next. */
+  step: number;
+  /** Bass, middle and treble for each step in turn, 0 to 255. */
+  bands: number[];
+  /** Where the sound changes, in seconds, the biggest change first. */
+  hints: number[];
+}
+
+/** Takes seconds the first time for a long mix; kept after that. */
+export function soundShape(path: string): Promise<SoundShape> {
+  return invoke("sound_shape", { path });
+}
+
 /** Open the OS file manager with the given file selected. */
 export function revealInFileManager(path: string): Promise<void> {
   return revealItemInDir(path);

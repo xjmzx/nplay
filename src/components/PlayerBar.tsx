@@ -1,8 +1,10 @@
 import { useRef, useState, type ReactNode } from "react";
 import { Volume2 } from "lucide-react";
 import { cn } from "../lib/cn";
+import { PictureSettings, usePictureLook } from "./PictureSettings";
+import { SoundPicture } from "./SoundPicture";
 import { formatTime } from "../lib/format";
-import type { Album, Track } from "../lib/tauri";
+import type { Album, SoundShape, Track } from "../lib/tauri";
 
 interface PlayerBarProps {
   track: Track | null;
@@ -14,6 +16,11 @@ interface PlayerBarProps {
   onVolume: (v: number) => void;
   /** Where the tracks of a mix start, in seconds: drawn as ticks. */
   marks?: number[];
+  /** The sound of a mix, drawn as the bar itself; without it the bar is plain. */
+  shape?: SoundShape | null;
+  /** Marking a tracklist: a taller bar, with the marking lane in `laneRef`. */
+  marking?: boolean;
+  laneRef?: (el: HTMLElement | null) => void;
   /** Show the track chip — when the Now playing panel is off screen. */
   showTitle: boolean;
   /** Controls at the far right (the stage overlay toggles). */
@@ -30,17 +37,24 @@ export function PlayerBar({
   duration,
   volume,
   marks = [],
+  shape = null,
+  marking = false,
+  laneRef,
   onSeek,
   onVolume,
   showTitle,
   right,
 }: PlayerBarProps) {
+  const [look, setLook] = usePictureLook();
   // Drag-scrub the progress bar. While dragging we track the scrubbed time
   // locally (so the fill/thumb follow the pointer live) and only commit the
   // real seek on release — avoids hammering the decoder with a seek per
   // pointer-move. A plain click is a down+up in place, so it still seeks.
   const barRef = useRef<HTMLDivElement>(null);
   const [scrub, setScrub] = useState<number | null>(null);
+  // How far from the position the playhead was taken hold of, in pixels, so it
+  // does not jump to the pointer; null when the press was elsewhere on the bar.
+  const grabbed = useRef<{ off: number; x: number; moved: boolean } | null>(null);
   const seekable = !!track && duration > 0 && isFinite(duration);
   const hasTrack = !!track;
 
@@ -54,15 +68,23 @@ export function PlayerBar({
   function onPointerDown(e: React.PointerEvent<HTMLDivElement>) {
     if (!seekable) return;
     e.currentTarget.setPointerCapture(e.pointerId);
-    setScrub(timeFromClientX(e.clientX));
+    if (grabbed.current === null) setScrub(timeFromClientX(e.clientX));
+    else setScrub(currentTime);
   }
   function onPointerMove(e: React.PointerEvent<HTMLDivElement>) {
     if (scrub === null) return;
-    setScrub(timeFromClientX(e.clientX));
+    const g = grabbed.current;
+    if (g && !g.moved) {
+      if (Math.abs(e.clientX - g.x) < 2) return;
+      g.moved = true;
+    }
+    setScrub(timeFromClientX(e.clientX - (g?.off ?? 0)));
   }
   function onPointerUp(e: React.PointerEvent<HTMLDivElement>) {
     if (scrub === null) return;
-    onSeek(scrub);
+    // Taken hold of and let go in place: nothing to seek to.
+    if (grabbed.current?.moved !== false) onSeek(scrub);
+    grabbed.current = null;
     setScrub(null);
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
@@ -80,7 +102,7 @@ export function PlayerBar({
   const at = marks.reduce((best, t, i) => (t <= shown ? i : best), -1);
 
   return (
-    <div className="flex items-center gap-4 px-4 h-14 shrink-0 bg-panel border-t border-surface/60">
+    <div className="flex items-center gap-4 px-4 min-h-14 shrink-0 bg-panel border-t border-surface/60">
       {/* Now-playing chip — only while the Now playing panel is off screen
           (it already shows the track). Title · artist · label, one weight and
           size, opacity stepping the hierarchy; label truncates first, then
@@ -122,46 +144,94 @@ export function PlayerBar({
           >
             {formatTime(shown)}
           </span>
-          <div
-            ref={barRef}
-            onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
-            className={cn(
-              // Taller than the bar it holds, so it is easy to hit.
-              "group/seek flex-1 h-8 flex items-center relative min-w-0 touch-none",
-              seekable ? "cursor-pointer" : "cursor-default",
-            )}
-            title="Click or drag to seek"
-          >
-            <div className="w-full h-2 bg-surfaceHover">
-              <div className="h-full bg-accent" style={{ width: `${pct}%` }} />
-            </div>
-            {/* The outline in the panel's colour keeps a tick visible on the
-                played part, which is as bright as the tick. */}
-            {duration > 0 &&
-              marks.map((t, i) => (
-                <div
-                  key={i}
-                  data-mark={i}
-                  className={cn(
-                    "absolute top-1/2 w-0.5 -translate-x-1/2 -translate-y-1/2 pointer-events-none ring-1 ring-panel",
-                    i === at ? "h-6 bg-accent" : "h-4 bg-fg/50",
+          <div className={cn("flex-1 min-w-0", marking && "py-2")}>
+            <div ref={laneRef} />
+            <div
+              ref={barRef}
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={onPointerUp}
+              onPointerCancel={() => {
+                grabbed.current = null;
+                setScrub(null);
+              }}
+              className={cn(
+                // Taller than the bar it holds, so it is easy to hit.
+                "group/seek w-full flex items-center relative touch-none",
+                marking ? "h-12" : shape ? "h-10" : "h-8",
+                seekable ? "cursor-pointer" : "cursor-default",
+              )}
+              title="Click or drag to seek"
+            >
+              {shape ? (
+                <>
+                  <SoundPicture shape={shape} duration={duration} look={look} />
+                  {/* What has played is dimmed, except while marking, when all
+                      of it is wanted. */}
+                  {!marking && (
+                    <div
+                      className="absolute inset-y-0 left-0 bg-panel/50 pointer-events-none"
+                      style={{ width: `${pct}%` }}
+                    />
                   )}
-                  style={{ left: `${Math.min(100, (t / duration) * 100)}%` }}
+                </>
+              ) : (
+                <div className="w-full h-2 bg-surfaceHover">
+                  <div className="h-full bg-accent" style={{ width: `${pct}%` }} />
+                </div>
+              )}
+              {/* The outline in the panel's colour keeps a tick visible on the
+                  played part, which is as bright as the tick. */}
+              {duration > 0 &&
+                marks.map((t, i) => (
+                  <div
+                    key={i}
+                    data-mark={i}
+                    className={cn(
+                      "absolute top-1/2 w-0.5 -translate-x-1/2 -translate-y-1/2 pointer-events-none ring-1 ring-panel",
+                      shape
+                        ? cn("h-full", i === at ? "bg-accent" : "bg-fg/80")
+                        : i === at
+                          ? "h-6 bg-accent"
+                          : "h-4 bg-fg/50",
+                    )}
+                    style={{ left: `${Math.min(100, (t / duration) * 100)}%` }}
+                  />
+                ))}
+              {/* The playhead over a picture: a bracket open to what comes next,
+                  its upright at the position, so it is no tick and hides little.
+                  Its box is what you drag. */}
+              {shape && (
+                <div
+                  data-playhead
+                  onPointerDown={(e) => {
+                    const at = e.currentTarget.getBoundingClientRect().left + 1;
+                    grabbed.current = { off: e.clientX - at, x: e.clientX, moved: false };
+                  }}
+                  title="Drag to move the playhead"
+                  className={cn(
+                    "absolute -inset-y-0.5 w-3 -translate-x-px z-10",
+                    scrub !== null ? "cursor-grabbing" : "cursor-grab",
+                  )}
+                  style={{ left: `${pct}%` }}
+                >
+                  {/* A dark edge under the light one, against any colour. */}
+                  <div className="absolute -inset-px border-l-4 border-y-4 border-panel" />
+                  <div className="absolute inset-0 border-l-2 border-y-2 border-fg" />
+                </div>
+              )}
+              {seekable && !shape && (
+                <div
+                  className={cn(
+                    "absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 bg-accent shadow transition-opacity",
+                    scrub !== null
+                      ? "opacity-100"
+                      : "opacity-0 group-hover/seek:opacity-100",
+                  )}
+                  style={{ left: `${pct}%` }}
                 />
-              ))}
-            {seekable && (
-              <div
-                className={cn(
-                  "absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 bg-accent shadow transition-opacity",
-                  scrub !== null
-                    ? "opacity-100"
-                    : "opacity-0 group-hover/seek:opacity-100",
-                )}
-                style={{ left: `${pct}%` }}
-              />
-            )}
+              )}
+            </div>
           </div>
           <span
             className="text-xs text-fg/70 font-mono tabular-nums shrink-0"
@@ -169,6 +239,7 @@ export function PlayerBar({
           >
             {formatTime(duration)}
           </span>
+          {shape && <PictureSettings look={look} onChange={setLook} />}
           <Volume2 size={15} className="text-fg/55 shrink-0 ml-1" />
           <input
             type="range"

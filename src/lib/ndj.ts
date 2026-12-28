@@ -119,6 +119,25 @@ export function setCue(doc: Ndj, i: number, ms: number, durationMs = 0): Ndj {
   return withTime(doc, i, t);
 }
 
+/** The track to mark at `ms` when none is picked: the first without a time
+ *  between the timed ones either side of it, or -1 if they all have one. */
+export function untimedAt(cues: Cue[], ms: number): number {
+  let i = 0;
+  cues.forEach((c, j) => {
+    if (c.t !== null && c.t <= ms) i = j + 1;
+  });
+  return i < cues.length && cues[i].t === null ? i : -1;
+}
+
+/** `ms`, kept between the timed tracks either side of track `i`. */
+export function withinRoom(cues: Cue[], i: number, ms: number, durationMs: number): number {
+  const before = cues.slice(0, i).reverse().find((c) => c.t !== null)?.t;
+  const after = cues.slice(i + 1).find((c) => c.t !== null)?.t;
+  const low = before == null ? 0 : before + 1000;
+  const high = (after ?? durationMs) - 1000;
+  return Math.max(low, Math.min(high, ms));
+}
+
 /** How far one step moves a cue, in ms, once − or + has been held this long:
  *  slow enough at first to stop on a beat, then minutes in a few seconds. */
 export function holdStep(heldMs: number): number {

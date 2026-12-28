@@ -45,7 +45,7 @@ import {
 import { NowPlaying } from "./components/NowPlaying";
 import { Lyrics, LyricsEditor } from "./components/Lyrics";
 import { CurrentCue, Tracklist } from "./components/Tracklist";
-import { formatNdj, importNdj, outOfOrder, parseNdj } from "./lib/ndj";
+import { formatNdj, importNdj, outOfOrder, parseNdj, splitCue } from "./lib/ndj";
 import { PlayerBar } from "./components/PlayerBar";
 import { Playlist, type PlaylistSortKey } from "./components/Playlist";
 import { ScanProgressBar, scanStatusText } from "./components/ScanProgressBar";
@@ -82,6 +82,12 @@ import {
   type LyricsFile,
   trackNdj,
   saveTrackNdj,
+  cueMarks,
+  setCueStar,
+  soundShape,
+  type SoundShape,
+  type CueLine,
+  type CueMark,
   tracksByPaths,
   writeTextFile,
   type Album,
@@ -248,6 +254,9 @@ function usePersistedBool(key: string, def = false) {
   return [v, setV] as const;
 }
 
+
+const NO_MARKS: CueMark[] = [];
+const NO_HINTS: number[] = [];
 
 export default function App() {
   const [musicRoot, setRoot] = useState("");
@@ -442,6 +451,59 @@ export default function App() {
     () => (ndj ? parseNdj(ndj.text).cues.flatMap((c) => (c.t === null ? [] : [c.t / 1000])) : []),
     [ndj],
   );
+  // For each of its lines, whether the track is in the library or starred. Asked
+  // again when a line, a star or the library changes, not when only a time does.
+  const [marksFor, setMarksFor] = useState<{ asked: string; marks: CueMark[] } | null>(null);
+  const [starVersion, setStarVersion] = useState(0);
+  const asked = useMemo(() => {
+    if (!ndj) return null;
+    const lines: CueLine[] = parseNdj(ndj.text).cues.map((c, index) => {
+      const { artist, title } = splitCue(c.text);
+      return { artist: artist ?? "", title, index };
+    });
+    return JSON.stringify({ mix: ndj.track, lines });
+  }, [ndj]);
+  useEffect(() => {
+    if (asked === null) return;
+    const { mix, lines } = JSON.parse(asked) as { mix: string; lines: CueLine[] };
+    let alive = true;
+    cueMarks(mix, lines)
+      .then((marks) => {
+        if (alive) setMarksFor({ asked, marks });
+      })
+      .catch((e) => console.error("tracklist marks", e));
+    return () => {
+      alive = false;
+    };
+  }, [asked, libVersion, starVersion]);
+  // Marks go by line number, so never show those of another list.
+  const cueMarkList = marksFor !== null && marksFor.asked === asked ? marksFor.marks : NO_MARKS;
+  const starCue = (index: number, on: boolean) => {
+    if (asked === null) return;
+    const { mix, lines } = JSON.parse(asked) as { mix: string; lines: CueLine[] };
+    setCueStar(mix, lines[index], on)
+      .then(() => setStarVersion((v) => v + 1))
+      .catch((e) => console.error("star", e));
+  };
+  // The sound of the mix, drawn on the progress bar. Only for one with a
+  // tracklist: working it out takes seconds, and that is where it helps.
+  const [shape, setShape] = useState<{ track: string; shape: SoundShape } | null>(null);
+  const mixPath = ndj?.track ?? null;
+  useEffect(() => {
+    if (mixPath === null) return;
+    let alive = true;
+    soundShape(mixPath)
+      .then((s) => {
+        if (alive) setShape({ track: mixPath, shape: s });
+      })
+      .catch((e) => console.error("sound shape", e));
+    return () => {
+      alive = false;
+    };
+  }, [mixPath]);
+  const mixShape = shape !== null && shape.track === mixPath ? shape.shape : null;
+  const [marking, setMarking] = useState(false);
+  const [laneSlot, setLaneSlot] = useState<HTMLElement | null>(null);
   // Bumped when the text editor saves, so the list starts again from the file.
   const [ndjVersion, setNdjVersion] = useState(0);
   const sheetEdit = lyricsEdit !== null || ndjEdit !== null;
@@ -1027,6 +1089,30 @@ export default function App() {
     }
     setCurrentTime(t);
   }
+
+  // Left and right skip 5 seconds, with Shift 30. Held in a ref so the listener
+  // always calls the latest.
+  const skipRef = useRef<(by: number) => void>(() => {});
+  skipRef.current = (by) => {
+    if (!current || !(duration > 0)) return;
+    seek(Math.max(0, Math.min(duration - 1, currentTime + by)));
+  };
+  useEffect(() => {
+    let last = 0;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const el = e.target as HTMLElement | null;
+      if (el?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el?.tagName ?? "")) return;
+      e.preventDefault();
+      // Held down, no faster than the decoder can follow.
+      if (e.repeat && e.timeStamp - last < 200) return;
+      last = e.timeStamp;
+      skipRef.current((e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 30 : 5));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   // The position this instant, for marking: the polled one is up to 250 ms old.
   async function positionNow(): Promise<number> {
@@ -1831,11 +1917,16 @@ export default function App() {
                 />
               ) : ndj ? (
                 !stageFloating && !lyricsOpen ? (
-                  <CurrentCue text={ndj.text} currentTime={currentTime} />
+                  <CurrentCue text={ndj.text} currentTime={currentTime} marks={cueMarkList} onStar={starCue} />
                 ) : (
                   <Tracklist
                     key={`${ndj.track}:${ndjVersion}`}
                     text={ndj.text}
+                    marks={cueMarkList}
+                    onStar={starCue}
+                    hints={mixShape?.hints ?? NO_HINTS}
+                    laneSlot={laneSlot}
+                    onMarking={setMarking}
                     currentTime={currentTime}
                     duration={duration}
                     getPosition={positionNow}
@@ -1886,6 +1977,9 @@ export default function App() {
         duration={duration}
         volume={volume}
         marks={marks}
+        shape={mixShape}
+        marking={marking}
+        laneRef={setLaneSlot}
         onSeek={seek}
         onVolume={changeVolume}
         showTitle={!npShown}

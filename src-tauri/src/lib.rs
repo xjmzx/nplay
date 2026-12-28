@@ -10,6 +10,8 @@
 // External tools (ffmpeg/ffprobe) are resolved to an absolute path
 // before spawning — see tools.rs for why PATH alone is not enough.
 mod file_decoder;
+mod owned;
+mod shape;
 mod tools;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -195,6 +197,17 @@ CREATE TABLE IF NOT EXISTS meta (
 CREATE TABLE IF NOT EXISTS acknowledged (
   path      TEXT PRIMARY KEY,
   acked_at  INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+
+-- Tracks of a mix's tracklist the user has starred, to remember or look for.
+-- Theirs, not derived from disk, so it survives scans too. `key` is made by
+-- owned::star_key; the names are kept as they were written.
+CREATE TABLE IF NOT EXISTS starred (
+  key        TEXT PRIMARY KEY,
+  artist     TEXT NOT NULL,
+  title      TEXT NOT NULL,
+  mix        TEXT NOT NULL,
+  starred_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
 );
 ";
 
@@ -2035,6 +2048,33 @@ async fn save_track_ndj(path: String, text: String) -> Result<(), String> {
         .map_err(|e| e.to_string())?
 }
 
+/// For each line of a mix's tracklist, the releases in the library that hold the
+/// track, and its star. Off the main thread: it reads every track's name.
+#[tauri::command]
+async fn cue_marks(app: AppHandle, mix: String, lines: Vec<owned::Line>) -> Result<Vec<owned::Mark>, String> {
+    tauri::async_runtime::spawn_blocking(move || owned::marks(&open(&app)?, &mix, lines))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_cue_star(app: AppHandle, mix: String, line: owned::Line, on: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || owned::set_star(&open(&app)?, &mix, &line, on))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// The sound of a mix over its length, for the progress bar (see shape.rs).
+#[tauri::command]
+async fn sound_shape(app: AppHandle, path: String) -> Result<shape::Shape, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("shapes");
+        shape::of_track(Path::new(&path), &cache)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Temp file and rename: this is saved on every mark, and a crash part way must
 /// not cost the times already there.
 fn write_ndj(track: &Path, text: &str) -> Result<(), String> {
@@ -2899,6 +2939,9 @@ pub fn run() {
             save_track_lyrics,
             track_ndj,
             save_track_ndj,
+            cue_marks,
+            set_cue_star,
+            sound_shape,
             default_playlist_dir,
             library_db_path,
             track_bpm,

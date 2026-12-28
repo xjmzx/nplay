@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Flag, Minus, Pencil, Plus, Undo2, X } from "lucide-react";
+import { createPortal } from "react-dom";
+import { Disc3, Flag, Minus, Pencil, Plus, Star, Undo2, X } from "lucide-react";
 import { cn } from "../lib/cn";
+import type { CueMark } from "../lib/tauri";
+import { MarkLane } from "./MarkLane";
 import {
   activeCue,
   clearCue,
@@ -12,12 +15,22 @@ import {
   setCue,
   splitCue,
   stamp,
+  untimedAt,
+  withinRoom,
   type Ndj,
 } from "../lib/ndj";
 
 interface TracklistProps {
   /** The `.ndj` text. Mount with a key per mix: edits are held here. */
   text: string;
+  /** One per line, in order; empty until they are known. */
+  marks: CueMark[];
+  onStar: (index: number, on: boolean) => void;
+  /** Where the sound changes, in seconds, the biggest change first. */
+  hints: number[];
+  /** The place above the progress bar for the marking lane. */
+  laneSlot: HTMLElement | null;
+  onMarking: (on: boolean) => void;
   /** Playback position and length in seconds. */
   currentTime: number;
   duration: number;
@@ -30,6 +43,10 @@ interface TracklistProps {
 
 /** How long a manual scroll holds off the follow-along, in ms. */
 const HANDS_OFF_MS = 4000;
+/** A mark made or moved on the bar plays from this long before it, in seconds. */
+const LEAD_IN_S = 3;
+/** Hints shown for each track of the mix: some are always wrong. */
+const HINTS_PER_TRACK = 1.6;
 const NUDGE_MS = 500;
 /** Holding a nudge starts to repeat after the first, then at the second. */
 const HOLD_DELAY_MS = 400;
@@ -40,6 +57,11 @@ const HOLD_EVERY_MS = 100;
 // time now playing; every change is saved at once.
 export function Tracklist({
   text,
+  marks,
+  onStar,
+  hints,
+  laneSlot,
+  onMarking,
   currentTime,
   duration,
   getPosition,
@@ -50,6 +72,12 @@ export function Tracklist({
   const [doc, setDoc] = useState<Ndj>(() => parseNdj(text));
   const docRef = useRef(doc);
   const [marking, setMarking] = useState(false);
+  const onMarkingRef = useRef(onMarking);
+  onMarkingRef.current = onMarking;
+  useEffect(() => {
+    onMarkingRef.current(marking);
+    return () => onMarkingRef.current(false);
+  }, [marking]);
   // The track M will time: the next one without a time, or one picked by hand.
   const [picked, setPicked] = useState<number | null>(null);
   // The one last timed, which the nudge keys move when none is picked.
@@ -174,6 +202,63 @@ export function Tracklist({
       end();
     };
   }, []);
+  // The lane above the progress bar. Whatever is placed or moved there is played
+  // from just before, so the ear settles it.
+  const hear = (ms: number) => onSeek(Math.max(0, ms / 1000 - LEAD_IN_S));
+  const trackAt = (ms: number) => picked ?? untimedAt(docRef.current.cues, ms);
+  const place = (ms: number) => {
+    endHold();
+    const i = trackAt(ms);
+    if (i < 0) {
+      setMessage("Every track here has its time. Drag its mark to move it.");
+      return;
+    }
+    const was = docRef.current;
+    change((d) => setCue(d, i, ms, duration * 1000), i, null);
+    if (docRef.current !== was) hear(ms);
+  };
+  // Most mixes open with their first track, and that moment is hard to catch by
+  // ear, so 0:00 is offered for it until it has a time. Playback carries on.
+  const offerStart = cues.length > 0 && cues[0].t === null;
+  const startAtZero = () => {
+    endHold();
+    if (docRef.current.cues[0]?.t !== null) return;
+    change((d) => setCue(d, 0, 0, duration * 1000), last, picked === 0 ? null : picked);
+  };
+  const drag = useRef<{ from: Ndj; i: number } | null>(null);
+  const grab = (i: number) => {
+    endHold();
+    setMessage(null);
+    drag.current = { from: docRef.current, i };
+  };
+  const dragTo = (ms: number) => {
+    const g = drag.current;
+    if (!g) return;
+    try {
+      const t = withinRoom(docRef.current.cues, g.i, ms, duration * 1000);
+      docRef.current = setCue(docRef.current, g.i, t, duration * 1000);
+      setDoc(docRef.current);
+    } catch {
+      // No room between its neighbours: it stays where it is.
+    }
+  };
+  const drop = () => {
+    const g = drag.current;
+    if (!g) return;
+    drag.current = null;
+    setPicked(null);
+    setLast(g.i);
+    if (docRef.current !== g.from) {
+      undo.current.push({ doc: g.from, picked, last });
+      show(docRef.current);
+    }
+    hear(docRef.current.cues[g.i].t!);
+  };
+  const shownHints = useMemo(
+    () => hints.slice(0, Math.round(cues.length * HINTS_PER_TRACK)),
+    [hints, cues.length],
+  );
+
   const undoLast = () => {
     endHold();
     const was = undo.current.pop();
@@ -188,6 +273,7 @@ export function Tracklist({
   const keys = useRef<(k: string) => boolean>(() => false);
   keys.current = (k) => {
     if (k === "m") void mark();
+    else if (k === "0" && offerStart) startAtZero();
     else if (k === "u") undoLast();
     else if (k === ",") startHold(-1, k);
     else if (k === ".") startHold(1, k);
@@ -228,6 +314,25 @@ export function Tracklist({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-2">
+      {marking &&
+        laneSlot &&
+        duration > 0 &&
+        createPortal(
+          <MarkLane
+            cues={cues}
+            duration={duration}
+            hints={shownHints}
+            active={active}
+            nudged={nudged}
+            trackAt={trackAt}
+            onStartAtZero={offerStart ? startAtZero : undefined}
+            onPlace={place}
+            onGrab={grab}
+            onDrag={dragTo}
+            onDrop={drop}
+          />,
+          laneSlot,
+        )}
       <div className="flex items-center gap-1 text-xs">
         <button
           onClick={() => {
@@ -264,6 +369,15 @@ export function Tracklist({
                 ? `Move track ${target + 1}`
                 : `Mark track ${target + 1}`}
           </button>
+          {offerStart && (
+            <button
+              onClick={startAtZero}
+              title="The mix opens with track 1  (0)"
+              className="px-2.5 py-1 text-accent ring-1 ring-inset ring-accent/40 hover:bg-accent/20"
+            >
+              Track 1 at 0:00
+            </button>
+          )}
           <div className="inline-flex divide-x divide-panel">
             {([-1, 1] as const).map((dir) => (
               <button
@@ -353,6 +467,7 @@ export function Tracklist({
                 <X size={12} />
               </button>
             )}
+            <TrackMark mark={marks[i]} onStar={(on) => onStar(i, on)} />
           </div>
         ))}
       </div>
@@ -360,8 +475,48 @@ export function Tracklist({
   );
 }
 
+// Every track has one: a disc when it is in the library, otherwise a star to
+// remember it by, hollow until it is clicked.
+function TrackMark({ mark, onStar }: { mark?: CueMark; onStar: (on: boolean) => void }) {
+  const box = "shrink-0 self-center w-4 flex justify-center";
+  if (!mark) return <span className={box} />;
+  if (mark.owned.length > 0) {
+    const lines = mark.owned.map((r) => {
+      const from = [r.label, r.catalog].filter(Boolean).join(", ");
+      return `${r.artist} - ${r.album}${from ? ` (${from})` : ""}`;
+    });
+    const title = ["In your collection", ...lines].join("\n");
+    return (
+      <span role="img" aria-label={title} title={title} className={cn(box, "text-accent")}>
+        <Disc3 size={13} />
+      </span>
+    );
+  }
+  return (
+    <button
+      onClick={() => onStar(!mark.starred)}
+      aria-pressed={mark.starred}
+      aria-label="Star this track"
+      title={mark.starred ? "Starred: click to remove" : "Star this track, to remember it"}
+      className={cn(box, mark.starred ? "text-accent" : "text-muted/50 hover:text-accent")}
+    >
+      <Star size={13} fill={mark.starred ? "currentColor" : "none"} />
+    </button>
+  );
+}
+
 // What is playing now, for when the tracklist is collapsed: title over artist.
-export function CurrentCue({ text, currentTime }: { text: string; currentTime: number }) {
+export function CurrentCue({
+  text,
+  currentTime,
+  marks,
+  onStar,
+}: {
+  text: string;
+  currentTime: number;
+  marks: CueMark[];
+  onStar: (index: number, on: boolean) => void;
+}) {
   const cues = useMemo(() => parseNdj(text).cues, [text]);
   const active = activeCue(cues, currentTime * 1000);
   if (active < 0) {
@@ -377,9 +532,12 @@ export function CurrentCue({ text, currentTime }: { text: string; currentTime: n
   const unsure = cues[active + 1]?.t === null;
   return (
     <div className="min-w-0 leading-snug">
-      <p className="truncate text-accent font-medium" title={title}>
-        {title}
-      </p>
+      <div className="flex items-center gap-2 text-accent font-medium">
+        <p className="truncate min-w-0" title={title}>
+          {title}
+        </p>
+        <TrackMark mark={marks[active]} onStar={(on) => onStar(active, on)} />
+      </div>
       {(artist || unsure) && (
         <p className="flex gap-2 text-fg/70">
           {artist && (
