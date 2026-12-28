@@ -48,6 +48,8 @@ Follows the shared language. Squared UI, unified Now-Playing/video stage,
 with panels opened and closed from header buttons. The spectrum visualizer uses the accent palette.
 
 ## Backlog & direction
+- **Key commands** — a small panel listing them (Mark's M `,` `.` U among them),
+  so buttons need no key hints. An onboarding screen could point to it.
 - Adopt tree-dots + track/disc-count styling (suite integration goal).
 - Surface published-to-Nostr status per release.
 - More video work (formats beyond mp4/m4v; a future `ntree` normalize pass).

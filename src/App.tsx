@@ -44,8 +44,8 @@ import {
 } from "./components/HomeSizeToggle";
 import { NowPlaying } from "./components/NowPlaying";
 import { Lyrics, LyricsEditor } from "./components/Lyrics";
-import { Tracklist } from "./components/Tracklist";
-import { formatNdj, importNdj, outOfOrder } from "./lib/ndj";
+import { CurrentCue, Tracklist } from "./components/Tracklist";
+import { formatNdj, importNdj, outOfOrder, parseNdj } from "./lib/ndj";
 import { PlayerBar } from "./components/PlayerBar";
 import { Playlist, type PlaylistSortKey } from "./components/Playlist";
 import { ScanProgressBar, scanStatusText } from "./components/ScanProgressBar";
@@ -437,6 +437,11 @@ export default function App() {
     title: string;
     initial: string;
   } | null>(null);
+  // Its timed tracks, in seconds, for the ticks on the progress bar.
+  const marks = useMemo(
+    () => (ndj ? parseNdj(ndj.text).cues.flatMap((c) => (c.t === null ? [] : [c.t / 1000])) : []),
+    [ndj],
+  );
   // Bumped when the text editor saves, so the list starts again from the file.
   const [ndjVersion, setNdjVersion] = useState(0);
   const sheetEdit = lyricsEdit !== null || ndjEdit !== null;
@@ -1825,7 +1830,9 @@ export default function App() {
                   onCancel={() => setLyricsEdit(null)}
                 />
               ) : ndj ? (
-                (stageFloating || lyricsOpen) && (
+                !stageFloating && !lyricsOpen ? (
+                  <CurrentCue text={ndj.text} currentTime={currentTime} />
+                ) : (
                   <Tracklist
                     key={`${ndj.track}:${ndjVersion}`}
                     text={ndj.text}
@@ -1878,6 +1885,7 @@ export default function App() {
         currentTime={currentTime}
         duration={duration}
         volume={volume}
+        marks={marks}
         onSeek={seek}
         onVolume={changeVolume}
         showTitle={!npShown}

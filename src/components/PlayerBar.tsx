@@ -12,6 +12,8 @@ interface PlayerBarProps {
   volume: number;
   onSeek: (t: number) => void;
   onVolume: (v: number) => void;
+  /** Where the tracks of a mix start, in seconds: drawn as ticks. */
+  marks?: number[];
   /** Show the track chip — when the Now playing panel is off screen. */
   showTitle: boolean;
   /** Controls at the far right (the stage overlay toggles). */
@@ -27,6 +29,7 @@ export function PlayerBar({
   currentTime,
   duration,
   volume,
+  marks = [],
   onSeek,
   onVolume,
   showTitle,
@@ -70,9 +73,14 @@ export function PlayerBar({
 
   const shown = scrub ?? currentTime;
   const pct = duration > 0 ? (shown / duration) * 100 : 0;
+  // Both readouts are as wide as the longest time this track can show, so an
+  // hour-long mix fits and nothing shifts as the digits grow.
+  const timeWidth = `${Math.max(4, formatTime(duration).length)}ch`;
+  // The tick of the track playing: the last one at or before the position.
+  const at = marks.reduce((best, t, i) => (t <= shown ? i : best), -1);
 
   return (
-    <div className="flex items-center gap-4 px-4 py-2 bg-panel border-t border-surface/60">
+    <div className="flex items-center gap-4 px-4 h-14 shrink-0 bg-panel border-t border-surface/60">
       {/* Now-playing chip — only while the Now playing panel is off screen
           (it already shows the track). Title · artist · label, one weight and
           size, opacity stepping the hierarchy; label truncates first, then
@@ -107,8 +115,11 @@ export function PlayerBar({
       )}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Elapsed · seek · total · volume */}
-        <div className="w-full flex items-center gap-2">
-          <span className="text-[11px] text-fg/60 font-mono tabular-nums w-9 text-right shrink-0">
+        <div className="w-full flex items-center gap-3">
+          <span
+            className="text-xs text-fg/70 font-mono tabular-nums text-right shrink-0"
+            style={{ width: timeWidth }}
+          >
             {formatTime(shown)}
           </span>
           <div
@@ -117,19 +128,33 @@ export function PlayerBar({
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
             className={cn(
-              "group/seek flex-1 h-1.5 bg-surfaceHover relative min-w-0 touch-none",
+              // Taller than the bar it holds, so it is easy to hit.
+              "group/seek flex-1 h-8 flex items-center relative min-w-0 touch-none",
               seekable ? "cursor-pointer" : "cursor-default",
             )}
             title="Click or drag to seek"
           >
-            <div
-              className="h-full bg-accent"
-              style={{ width: `${pct}%` }}
-            />
+            <div className="w-full h-2 bg-surfaceHover">
+              <div className="h-full bg-accent" style={{ width: `${pct}%` }} />
+            </div>
+            {/* The outline in the panel's colour keeps a tick visible on the
+                played part, which is as bright as the tick. */}
+            {duration > 0 &&
+              marks.map((t, i) => (
+                <div
+                  key={i}
+                  data-mark={i}
+                  className={cn(
+                    "absolute top-1/2 w-0.5 -translate-x-1/2 -translate-y-1/2 pointer-events-none ring-1 ring-panel",
+                    i === at ? "h-6 bg-accent" : "h-4 bg-fg/50",
+                  )}
+                  style={{ left: `${Math.min(100, (t / duration) * 100)}%` }}
+                />
+              ))}
             {seekable && (
               <div
                 className={cn(
-                  "absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 bg-accent shadow transition-opacity",
+                  "absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 bg-accent shadow transition-opacity",
                   scrub !== null
                     ? "opacity-100"
                     : "opacity-0 group-hover/seek:opacity-100",
@@ -138,7 +163,10 @@ export function PlayerBar({
               />
             )}
           </div>
-          <span className="text-[11px] text-fg/60 font-mono tabular-nums w-9 shrink-0">
+          <span
+            className="text-xs text-fg/70 font-mono tabular-nums shrink-0"
+            style={{ width: timeWidth }}
+          >
             {formatTime(duration)}
           </span>
           <Volume2 size={15} className="text-fg/55 shrink-0 ml-1" />

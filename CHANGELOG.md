@@ -15,8 +15,26 @@ it. "add tracklist" starts one from pasted text; tracks need no times to begin
 with.
 
 **Mark** sets the times by ear: press M as each track comes in, `,` and `.` to
-move the last mark half a second, U to undo. Each mark is saved at once. The
-format is in `schema/ndj-v1.md`.
+move the last mark half a second, U to undo. Hold `,` or `.` (or the − and +
+buttons) and it speeds up, to cover minutes in seconds. To correct one track,
+click its time: the same controls then move that one. Each change is saved.
+The format is in `schema/ndj-v1.md`.
+
+Collapsed, the tracklist panel still shows the title and artist of the
+track playing.
+
+The progress bar has a tick where each timed track starts, taller for the one
+playing.
+
+### Changed — a taller bottom bar
+
+The bar is taller and easier to hit, and keeps one height whichever panels are
+open.
+
+### Fixed
+
+- Times past an hour no longer run under the progress bar or against the volume
+  icon.
 
 ### Removed — BPM detection
 

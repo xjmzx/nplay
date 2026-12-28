@@ -16,10 +16,10 @@ The audio is never cut, re-encoded or tagged.
 [ar:Rob Hall]
 [ti:Vacant/Engaged]
 
-[00:00.00]mr 76ix. games people play.
-[03:12.40]sounguarehouse. skreetbeet.
-machinedrum. machinedrum. (brothomstates remix).
-nmb allstars. bug ep track 4.
+[00:00.00]mr 76ix - games people play
+[03:12.40]sounguarehouse - skreetbeet
+machinedrum - machinedrum (brothomstates remix)
+nmb allstars - bug ep track 4
 ```
 
 - **One track per line, in the order played.** The order of the lines is the
@@ -28,8 +28,10 @@ nmb allstars. bug ep track 4.
   `[mm:ss.xx]`. Minutes run past 59: 72 and a half minutes is `[72:30.00]`.
 - **A line without a time is a track not timed yet.** It is still in the list,
   in its place. A file with no times at all is valid: that is how one starts.
-- The rest of the line is free text, shown as it is. Nothing splits it into
-  artist and title: edits, white labels and unknowns have to fit too.
+- The rest of the line is free text. **Write `artist - title` where both are
+  known**; a reader may then divide it at the first ` - ` (a hyphen with a space
+  either side). A line without one is shown whole: edits, white labels and
+  unknowns have to fit too.
 - **Headers** (`[ar:…]`, `[ti:…]` and any other `[name:…]`) may come before the
   first track. Keep the ones you do not know.
 - UTF-8, one line ending style, blank lines ignored.

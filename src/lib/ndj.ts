@@ -60,6 +60,15 @@ export function formatNdj(doc: Ndj): string {
   return [...doc.headers, ...(doc.headers.length ? [""] : []), ...cues].join("\n") + "\n";
 }
 
+/** A line written `artist - title`, in its two parts, or the whole line as the
+ *  title when it is not. Only a hyphen with spaces round it divides them. */
+export function splitCue(text: string): { artist: string | null; title: string } {
+  const at = text.indexOf(" - ");
+  const artist = text.slice(0, Math.max(0, at)).trim();
+  const title = text.slice(at + 3).trim();
+  return at > 0 && artist && title ? { artist, title } : { artist: null, title: text };
+}
+
 /** The timed track playing at `ms`, or -1 before the first. */
 export function activeCue(cues: Cue[], ms: number): number {
   let found = -1;
@@ -108,6 +117,12 @@ export function setCue(doc: Ndj, i: number, ms: number, durationMs = 0): Ndj {
     break;
   }
   return withTime(doc, i, t);
+}
+
+/** How far one step moves a cue, in ms, once − or + has been held this long:
+ *  slow enough at first to stop on a beat, then minutes in a few seconds. */
+export function holdStep(heldMs: number): number {
+  return heldMs < 1500 ? 500 : heldMs < 3000 ? 2000 : 5000;
 }
 
 export function clearCue(doc: Ndj, i: number): Ndj {
