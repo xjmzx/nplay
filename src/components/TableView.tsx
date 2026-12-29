@@ -78,14 +78,14 @@ const khz = (sr: number | null) =>
 
 export function TableView({
   reloadKey,
-  source = "",
+  albumIds = null,
   currentTrackId,
   onPlay,
 }: {
   /** Bump to reload after a scan. */
   reloadKey: number;
-  /** Only tracks from this library source; "" for all. */
-  source?: string;
+  /** Only tracks on these albums (the chosen collection); null for all. */
+  albumIds?: Set<number> | null;
   currentTrackId: number | null;
   /** Play the (sorted) list starting at the double-clicked row. */
   onPlay: (tracks: Track[], startIndex: number) => void;
@@ -111,13 +111,13 @@ export function TableView({
   // Substring filter over artist / album / title, applied before sort.
   const filtered = useMemo(() => {
     const q = searchKey(filter.trim());
-    const bySource = source ? rows.filter((t) => t.source === source) : rows;
-    if (!q) return bySource;
-    return bySource.filter(
+    const chosen = albumIds ? rows.filter((t) => albumIds.has(t.albumId)) : rows;
+    if (!q) return chosen;
+    return chosen.filter(
       (t) =>
         matches(t.title, q) || matches(t.artist, q) || matches(t.album, q),
     );
-  }, [rows, filter, source]);
+  }, [rows, filter, albumIds]);
 
   const sorted = useMemo(() => {
     const numeric = !!COLUMNS.find((c) => c.key === sortKey)?.numeric || sortKey === "playable";
@@ -173,7 +173,7 @@ export function TableView({
         <span className="text-muted shrink-0">
           {loading
             ? "loading…"
-            : filter.trim()
+            : sorted.length !== rows.length
               ? `${sorted.length} of ${rows.length} tracks`
               : `${rows.length} tracks`}
         </span>

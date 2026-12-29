@@ -267,6 +267,9 @@ fn open(app: &AppHandle) -> Result<Connection, String> {
     // ndisc's cover mark for the album (JSON, from cover-marks.json): what the
     // Home grid draws over the cover. Joined by folder, like the label.
     let _ = conn.execute("ALTER TABLE albums ADD COLUMN mark TEXT", []);
+    // The ndisc collections holding the album: a JSON array of ids into the
+    // list kept in meta (`collections`). Joined by folder, like the label.
+    let _ = conn.execute("ALTER TABLE albums ADD COLUMN collections TEXT", []);
     Ok(conn)
 }
 
@@ -456,11 +459,24 @@ struct CatalogueRelease {
     label: Option<String>,
     #[serde(default)]
     catalog: Option<String>,
+    #[serde(default)]
+    collections: Vec<i64>,
+}
+
+/// One of ndisc's collections.
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct LibraryCollection {
+    id: i64,
+    name: String,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CatalogueManifest {
+    /// Absent from an older ndisc's file, which is read as no collections.
+    #[serde(default)]
+    collections: Vec<LibraryCollection>,
     #[serde(default)]
     releases: Vec<CatalogueRelease>,
 }
@@ -484,25 +500,51 @@ fn apply_catalogue(conn: &Connection) -> Result<usize, String> {
         Ok(s) => s,
         Err(_) => return Ok(0),
     };
+    apply_catalogue_json(conn, &raw)
+}
+
+fn apply_catalogue_json(conn: &Connection, raw: &str) -> Result<usize, String> {
     let manifest: CatalogueManifest =
-        serde_json::from_str(&raw).map_err(|e| format!("catalogue.json: {e}"))?;
+        serde_json::from_str(raw).map_err(|e| format!("catalogue.json: {e}"))?;
     // ONE transaction for the whole join. Left unbatched, ~2.4k individual
     // UPDATEs each commit (and fsync) on their own, which costs seconds on every
     // library load; batched it is milliseconds.
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    // Collections are replaced whole, so an album taken out of one leaves it.
+    tx.execute("UPDATE albums SET collections = NULL", [])
+        .map_err(|e| e.to_string())?;
     let mut matched = 0usize;
     {
         let mut stmt = tx
-            .prepare("UPDATE albums SET label = ?1, catalog = ?2 WHERE dir = ?3")
+            .prepare("UPDATE albums SET label = ?1, catalog = ?2, collections = ?3 WHERE dir = ?4")
             .map_err(|e| e.to_string())?;
         for r in &manifest.releases {
+            let held = (!r.collections.is_empty())
+                .then(|| serde_json::to_string(&r.collections).unwrap_or_default());
             matched += stmt
-                .execute(params![r.label, r.catalog, r.dir])
+                .execute(params![r.label, r.catalog, held, r.dir])
                 .map_err(|e| e.to_string())?;
         }
     }
+    meta_set(
+        &tx,
+        "collections",
+        &serde_json::to_string(&manifest.collections).map_err(|e| e.to_string())?,
+    );
     tx.commit().map_err(|e| e.to_string())?;
     Ok(matched)
+}
+
+fn collections_from(conn: &Connection) -> Vec<LibraryCollection> {
+    meta_get(conn, "collections")
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// ndisc's collections, in its order, as of the last catalogue join.
+#[tauri::command]
+fn library_collections(app: AppHandle) -> Result<Vec<LibraryCollection>, String> {
+    Ok(collections_from(&open(&app)?))
 }
 
 #[derive(Deserialize)]
@@ -1392,6 +1434,8 @@ struct AlbumRow {
     source: String,
     /// ndisc's cover mark (see `apply_cover_marks`), or null.
     mark: Option<serde_json::Value>,
+    /// The ndisc collections holding it (ids, see `library_collections`).
+    collections: Vec<i64>,
 }
 
 #[tauri::command]
@@ -1400,7 +1444,7 @@ fn list_albums(app: AppHandle) -> Result<Vec<AlbumRow>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT id, artist, album, year, track_count, has_video, cover_path, label,
-                    COALESCE(source, ?1), mark
+                    COALESCE(source, ?1), mark, collections
              FROM albums
              ORDER BY artist COLLATE NOCASE, year, album COLLATE NOCASE",
         )
@@ -1420,6 +1464,10 @@ fn list_albums(app: AppHandle) -> Result<Vec<AlbumRow>, String> {
                 mark: r
                     .get::<_, Option<String>>(9)?
                     .and_then(|m| serde_json::from_str(&m).ok()),
+                collections: r
+                    .get::<_, Option<String>>(10)?
+                    .and_then(|c| serde_json::from_str(&c).ok())
+                    .unwrap_or_default(),
             })
         })
         .map_err(|e| e.to_string())?;
@@ -2962,6 +3010,7 @@ pub fn run() {
             get_config,
             set_music_root,
             library_sources,
+            library_collections,
             scan_library,
             list_albums,
             list_album_tracks,
@@ -3002,6 +3051,55 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod collection_tests {
+    use super::*;
+
+    fn db() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        c.execute_batch(
+            "ALTER TABLE albums ADD COLUMN label TEXT;
+             ALTER TABLE albums ADD COLUMN catalog TEXT;
+             ALTER TABLE albums ADD COLUMN collections TEXT;
+             INSERT INTO albums (artist, album, dir) VALUES
+               ('B12', 'MOA055', '/m/B12/MOA055'), ('A', 'B', '/m/A/B');",
+        )
+        .unwrap();
+        c
+    }
+
+    fn held(c: &Connection, dir: &str) -> Option<String> {
+        c.query_row("SELECT collections FROM albums WHERE dir = ?1", params![dir], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn collections_join_by_folder_and_are_replaced_whole() {
+        let c = db();
+        let full = r#"{"collections":[{"id":2,"name":"Apple Music"},{"id":8,"name":"Móatún 7"}],
+            "releases":[{"dir":"/m/B12/MOA055","collections":[2,8]},{"dir":"/m/A/B"}]}"#;
+        assert_eq!(apply_catalogue_json(&c, full).unwrap(), 2);
+        assert_eq!(held(&c, "/m/B12/MOA055").as_deref(), Some("[2,8]"));
+        assert_eq!(held(&c, "/m/A/B"), None);
+        let names: Vec<String> = collections_from(&c).into_iter().map(|x| x.name).collect();
+        assert_eq!(names, ["Apple Music", "Móatún 7"]);
+
+        // Taken out of everything, and the release gone from ndisc.
+        apply_catalogue_json(&c, r#"{"collections":[],"releases":[]}"#).unwrap();
+        assert_eq!(held(&c, "/m/B12/MOA055"), None);
+        assert!(collections_from(&c).is_empty());
+    }
+
+    #[test]
+    fn an_older_ndisc_file_means_no_collections() {
+        let c = db();
+        let old = r#"{"version":2,"releases":[{"dir":"/m/A/B","label":"X"}]}"#;
+        assert_eq!(apply_catalogue_json(&c, old).unwrap(), 1);
+        assert!(collections_from(&c).is_empty());
+    }
 }
 
 #[cfg(test)]

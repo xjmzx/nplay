@@ -20,7 +20,6 @@ import {
   MicVocal,
   Pause,
   Play,
-  RefreshCw,
   Repeat,
   Repeat1,
   Search,
@@ -31,6 +30,9 @@ import {
   Table,
   Star,
 } from "lucide-react";
+import { CollectionGrid } from "./components/CollectionGrid";
+import { RefreshButton } from "./components/RefreshButton";
+import { collectionButtons, inCollection } from "./lib/collections";
 import { cn } from "./lib/cn";
 import { Section } from "./components/Section";
 import { LibraryTree, recentSince, type SortKey } from "./components/LibraryTree";
@@ -94,7 +96,9 @@ import {
   type LibraryStats,
   type ScanProgress,
   type Track,
+  libraryCollections,
   librarySources,
+  type LibraryCollection,
   type LibrarySource,
 } from "./lib/tauri";
 import { buildXspf, parseXspf, type XspfItem } from "./lib/xspf";
@@ -285,7 +289,9 @@ export default function App() {
   // a slow step (e.g. re-joining a freshly exported catalogue) says so.
   const [loadPhase, setLoadPhase] = useState("loading library…");
   const [scanning, setScanning] = useState(false);
-  // The last scan's failure, shown beside the scan button until the next scan:
+  // An update from ndisc is running (the refresh button's quick kind).
+  const [updating, setUpdating] = useState(false);
+  // The last refresh's failure, shown beside its button until the next one:
   // a scan that fails otherwise looks like one that did nothing.
   const [scanError, setScanError] = useState<string | null>(null);
   const [progress, setProgress] = useState<ScanProgress | null>(null);
@@ -328,6 +334,8 @@ export default function App() {
   // Library sources (roots.json). One library, with a filter by source; the
   // control shows only when there is more than one.
   const [sources, setSources] = useState<LibrarySource[]>([]);
+  // ndisc's own collections (catalogue.json), each a button after the folders.
+  const [collections, setCollections] = useState<LibraryCollection[]>([]);
   // Set when playback stopped because a track's collection went away (its
   // drive ejected): the name, shown beside the collection pills.
   const [offlineStop, setOfflineStop] = useState<string | null>(null);
@@ -337,15 +345,25 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem("nplay.source", sourceFilter);
   }, [sourceFilter]);
-  // A remembered source that roots.json no longer has would hide everything.
+  const colButtons = useMemo(
+    () => collectionButtons(albums, sources, collections),
+    [albums, sources, collections],
+  );
+  // A remembered choice that is gone (from roots.json or ndisc) would hide
+  // everything.
   useEffect(() => {
-    if (sources.length && sourceFilter && !sources.some((s) => s.name === sourceFilter)) {
+    if (sources.length && sourceFilter && !colButtons.some((b) => b.key === sourceFilter)) {
       setSourceFilter("");
     }
-  }, [sources, sourceFilter]);
+  }, [sources, colButtons, sourceFilter]);
   const shownAlbums = useMemo(
-    () => (sourceFilter ? albums.filter((a) => a.source === sourceFilter) : albums),
+    () => (sourceFilter ? albums.filter((a) => inCollection(a, sourceFilter)) : albums),
     [albums, sourceFilter],
+  );
+  // The same choice for the track table, or null for everything.
+  const shownAlbumIds = useMemo(
+    () => (sourceFilter ? new Set(shownAlbums.map((a) => a.id)) : null),
+    [shownAlbums, sourceFilter],
   );
   // Home is the opening screen: always expanded at launch, whatever it was
   // left as. Its collapse state lives for the session only.
@@ -585,8 +603,9 @@ export default function App() {
   }, [current?.path]);
 
   // --- data loading ---------------------------------------------------------
-  async function refreshAlbums(): Promise<Album[]> {
-    setLoadingAlbums(true);
+  // `quiet` keeps the library on screen, and its scroll position, meanwhile.
+  async function refreshAlbums(quiet = false): Promise<Album[]> {
+    if (!quiet) setLoadingAlbums(true);
     try {
       // Re-join ndisc's catalogue before listing, so labels are current on every
       // library load — no rescan needed after re-exporting the manifest from
@@ -601,9 +620,14 @@ export default function App() {
       const row = playing && (await resolveEntries([playing]).catch(() => []))[0];
       setAlbums(list);
       if (row) setNowPlaying((cur) => (cur?.path === row.path ? relinkPlaying(cur, row) : cur));
-      librarySources()
-        .then(setSources)
-        .catch(() => setSources([]));
+      // Set together: a remembered collection is dropped if it isn't listed
+      // once the folders are known.
+      Promise.all([librarySources().catch(() => []), libraryCollections().catch(() => [])]).then(
+        ([s, c]) => {
+          setSources(s);
+          setCollections(c);
+        },
+      );
       setLibVersion((v) => v + 1);
       libraryStats()
         .then(setStats)
@@ -632,6 +656,23 @@ export default function App() {
       un.then((f) => f());
     };
   }, []);
+
+  // The quick refresh: what ndisc shares, without reading the music folders.
+  async function updateFromNdisc() {
+    setUpdating(true);
+    setScanError(null);
+    try {
+      // Asked for directly, so a file that can't be read is reported; the
+      // reload below ignores one.
+      await refreshCatalogue();
+      await refreshAlbums(true);
+    } catch (e) {
+      console.error("update from ndisc failed", e);
+      setScanError(`update from ndisc failed: ${e}`);
+    } finally {
+      setUpdating(false);
+    }
+  }
 
   async function doScan() {
     setScanning(true);
@@ -674,7 +715,7 @@ export default function App() {
       await new Promise((r) => setTimeout(r, 900));
     } catch (e) {
       console.error("scan failed", e);
-      setScanError(String(e));
+      setScanError(`scan failed: ${e}`);
     } finally {
       setScanning(false);
       setProgress(null);
@@ -1553,51 +1594,11 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-1 flex-1 min-[1100px]:min-w-0 justify-end">
-          {/* Collections (roots.json), on their own between the transport and
-              the right-hand buttons: a 2×5 grid as tall as a button, more
-              columns if there are more. Outline = empty slot, dim = a
-              collection out of view, bright = in view. Click one to show only
-              it; click the lone bright one again for all. Names on hover. */}
-          {(library || view === "table") && sources.length > 0 && (
-            <div
-              className="grid grid-rows-2 grid-flow-col gap-1 shrink-0 mr-auto pr-3 min-[1100px]:ml-auto"
-              role="group"
-              aria-label="Collections"
-            >
-              {Array.from(
-                { length: Math.max(10, sources.length + (sources.length % 2)) },
-                (_, i) => sources[i] ?? null,
-              ).map((s, i) => {
-                if (!s)
-                  return (
-                    <span
-                      key={`empty-${i}`}
-                      className="w-6 min-[1280px]:w-8 h-3.5 border border-surfaceHover"
-                      aria-hidden="true"
-                    />
-                  );
-                const selected = sourceFilter === s.name;
-                const inView = !sourceFilter || selected;
-                return (
-                  <button
-                    key={s.name}
-                    onClick={() => setSourceFilter(selected ? "" : s.name)}
-                    aria-pressed={selected}
-                    aria-label={`Collection ${s.name}`}
-                    title={`${s.name} — ${s.path}${
-                      s.exists ? "" : " (not found or not readable — a drive not mounted, or the app not allowed to read it?)"
-                    }${selected ? "\nClick to show every collection" : ""}`}
-                    className={cn(
-                      "w-6 min-[1280px]:w-8 h-3.5 transition-colors",
-                      !s.exists
-                        ? "bg-warn/60 hover:bg-warn"
-                        : inView
-                          ? "bg-fg hover:bg-fg/80"
-                          : "bg-fg/25 hover:bg-fg/50",
-                    )}
-                  />
-                );
-              })}
+          {/* Collections (lib/collections.ts), on their own between the transport
+              and the right-hand buttons. */}
+          {(library || view === "table") && colButtons.length > 0 && (
+            <div className="shrink-0 mr-auto pr-3 min-[1100px]:ml-auto">
+              <CollectionGrid buttons={colButtons} value={sourceFilter} onChange={setSourceFilter} />
             </div>
           )}
           {scanning && (
@@ -1608,26 +1609,30 @@ export default function App() {
           {!scanning && scanError && (
             <span
               className="flex-1 min-w-0 max-w-[11rem] truncate text-right text-[11px] text-warn font-mono mr-1"
-              title={`Scan failed: ${scanError}`}
+              title={scanError}
             >
-              scan failed: {scanError}
+              {scanError}
             </span>
           )}
-          <button
-            onClick={doScan}
-            disabled={scanning}
+          <RefreshButton
+            busy={scanning || updating}
+            onScan={doScan}
+            onNdisc={updateFromNdisc}
             title={
               scanning
                 ? scanStatusText(progress) || "Scanning…"
-                : `${scanError ? `Scan failed: ${scanError}\n` : ""}Scan the library — ${albumCount} albums${stats ? ` · ${stats.tracks} tracks` : ""}${
-                    lastScannedAt != null ? ` · scanned ${fmtAgo(lastScannedAt)}` : ""
-                  }`
+                : updating
+                  ? "Updating from ndisc…"
+                  : `${scanError ? `${scanError}\n` : ""}Scan the library — ${albumCount} albums${stats ? ` · ${stats.tracks} tracks` : ""}${
+                      lastScannedAt != null ? ` · scanned ${fmtAgo(lastScannedAt)}` : ""
+                    }\nHold for a quick update from ndisc`
             }
-            aria-label="Scan library"
-            className={cn(hdrBtn, scanning && "bg-surfaceHover", !scanning && scanError && "text-warn")}
-          >
-            {scanning ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-          </button>
+            className={cn(
+              hdrBtn,
+              (scanning || updating) && "bg-surfaceHover",
+              !scanning && scanError && "text-warn",
+            )}
+          />
           {/* Health: index vs disk, and what can't be played. Auburn only
               while something is unacknowledged. */}
           <button
@@ -1687,7 +1692,7 @@ export default function App() {
         <div className="flex-1 min-h-0 p-4">
           <TableView
             reloadKey={libVersion}
-            source={sourceFilter}
+            albumIds={shownAlbumIds}
             currentTrackId={current?.id ?? null}
             onPlay={play}
           />

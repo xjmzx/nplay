@@ -22,6 +22,8 @@ export interface Album {
   /** ndisc's cover mark for this album, from its cover-marks.json; null when
    *  ndisc hasn't catalogued the folder (or hasn't written the file yet). */
   mark: CoverMark | null;
+  /** The ndisc collections holding it, as ids (see `libraryCollections`). */
+  collections: number[];
 }
 
 /** What ndisc draws on a release's cover: medium ring, source dot (colour or
@@ -50,6 +52,18 @@ export interface LibrarySource {
 
 export async function librarySources(): Promise<LibrarySource[]> {
   return invoke<LibrarySource[]>("library_sources");
+}
+
+/** One of ndisc's collections. */
+export interface LibraryCollection {
+  id: number;
+  name: string;
+}
+
+/** ndisc's collections in its own order, from its `catalogue.json`. Empty when
+ *  ndisc isn't installed or is too old to share them. */
+export async function libraryCollections(): Promise<LibraryCollection[]> {
+  return invoke<LibraryCollection[]>("library_collections");
 }
 
 /** A label present in the library, with how many albums carry it. */

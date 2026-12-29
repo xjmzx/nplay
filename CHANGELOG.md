@@ -7,6 +7,25 @@ app's own semver, below.
 
 ## Unreleased
 
+### Added — ndisc's collections
+
+- Every ndisc collection with albums in the library has its own button in the
+  header, after the library folders and in ndisc's order. An album can be in
+  several. Hover for the name and the number of albums.
+- A collection that holds exactly a folder's albums, such as Mixes and
+  `music_mixes`, shares that folder's button.
+- The track table's count follows the chosen collection too.
+- Past ten, the first slot becomes a chevron. It shows the rest in rows below,
+  until it or a collection is clicked.
+- They come from ndisc's `catalogue.json`, read at launch, after a scan, and by
+  the quick update below. It needs the ndisc release that shares them.
+
+### Added — a quick update from ndisc
+
+- Hold the refresh button, or right-click it, to choose between updating from
+  ndisc (collections, labels and cover marks) and scanning the library. A click
+  still scans.
+
 ### Changed — collections stand on their own in the header
 
 - The collection buttons are now a grid of rectangles as tall as the other
