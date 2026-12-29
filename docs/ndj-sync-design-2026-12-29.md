@@ -1,10 +1,19 @@
-# Your own tracklists on every machine (design)
+# Your own tracklists and stars on every machine (design)
 
 **Status:** proposed · 2026-12-29 · nothing built
-**Goal:** mark a mix on one machine and find its `.ndj` on the others, without
-anyone else being able to read it.
+**Goal:** mark a mix or star a track on one machine and find it on the others,
+without anyone else being able to read it. It must be of use there even when
+that machine has neither the mix nor the track.
 **Not the goal:** publishing tracklists for other people. That is on hold, and
-[§ 8](#8-publishing-stays-separate) says why this does not get in its way.
+[§ 10](#10-publishing-stays-separate) says why this does not get in its way.
+
+**Rule 1: do not break what is fragile.** Times marked by ear and stars exist
+nowhere else, and no scan brings them back. So, for every step below:
+
+- **Only add.** The `.ndj` format stays as it is, and existing stars are kept.
+- **Copy before changing** how something is stored, and keep the copy.
+- **Do not guess.** If nplay cannot tell what an entry belongs to, it keeps the
+  entry and says so.
 
 ---
 
@@ -17,6 +26,20 @@ to travel, and it does so often.
 
 This is a nice-to-have. nplay must stay complete without it: no account, no
 relay and no network are ever needed to mark or read a mix.
+
+---
+
+**No two libraries are the same.** The same 12 tracklists, opened on two
+machines, show different tracks as owned, and both are right. So there are three
+kinds of fact, and only the first travels:
+
+| | Example | Travels |
+|---|---|---|
+| **What was said** | this track comes in at 18:22; I starred this track | Yes, by name |
+| **What it means here** | a disc: this library has it, on this release | No: each machine works it out, again after every scan |
+| **Where it is** | the file's path, a row in the database | Never |
+
+Everything below follows from that table.
 
 ---
 
@@ -88,8 +111,8 @@ matches tracks to the library (`owned::normalize_field`):
 - **No `[ar:]` or `[ti:]`, no sync** for that mix, and nplay says so.
 
 A tracklist for a mix that is not on this machine is kept in nplay's data folder
-until the mix turns up in a scan. nplay never creates an `.ndj` without audio
-beside it.
+until the mix turns up in a scan, and can be read in the meantime. nplay never
+creates an `.ndj` without audio beside it.
 
 ---
 
@@ -126,34 +149,148 @@ sync (the base), and compares both sides with it.
 
 ---
 
-## 8. Publishing stays separate
+## 8. Stars
+
+**A star means "of interest".** One mark, one meaning, and why it is of interest
+is the listener's own business. What follows from it is only whether you have
+the track:
+
+| | Of interest | Want |
+|---|---|---|
+| About | the music | your collection |
+| Once you have the track | still true | finished |
+| On your other machines | the same | depends on what each one has |
+| Told to others | "this is worth hearing" | "can anyone help me find this?" |
+
+**A want needs no mark of its own.** A starred track that is not in this library
+is of interest and not here: a want. Each machine works that out for itself, as
+it does the disc, and the want ends by itself when the track arrives. The star
+stays.
+
+**The star goes beside the disc.** Today the disc replaces it, so a track you
+own cannot be starred. The two say different things, and both should show.
+
+**What is sent.** One event for all stars, private like the tracklists, with
+`d` = `nplay:stars`. For each star: artist and title as written, the mix it was
+starred in (its `[ar:]` and `[ti:]`), on or off, and when that last changed.
+
+- **Names, not nplay's matching key.** The rules behind the key keep improving,
+  and two versions of nplay would disagree. Each machine makes its own key.
+- **Not whether the track is owned.** That differs per machine (§ 1), and what
+  someone owns is not ours to send.
+
+**Merging is easier than for tracklists.** Each star stands alone: the latest
+change to it wins, and nobody is asked. The worst case is one star to click
+again. "Off" has to be kept and sent, or a removed star comes back from the
+other machine.
+
+**What has to change first.** Most of this is in `owned.rs` and the `starred`
+table; the last two are in the interface:
+
+| Today | Needed |
+|---|---|
+| Removing a star deletes its row | Keep the row, marked off, with the time |
+| The mix is kept as a file path | Keep its artist and title |
+| Stars are found by a stored key, so a change to the matching rules can lose one | Make the keys again from the stored names when the rules change |
+| An unknown track ("ID - ID") is starred by path and line number, so moving the file or adding a line above it moves or loses the star | A better anchor; see below |
+| "(X Mix)" and "(Remixed by X)" are one track for the disc but two for the star | One rule for both |
+| Stars show only inside a mix that has the track | A list of all stars, each with the mix it came from |
+| The disc hides the star | Show both |
+
+Under rule 1, the stars already there stay as they are. A star on an unknown track
+whose line no longer fits is listed as such, not moved to another line.
+
+In the list, "not in this library" is a filter, and that is the wants list. The
+list is useful without any sync, and is what makes a star worth sending to
+a machine without the mix.
+
+**Unknown tracks stay behind at first.** One has no name to travel by. Its mix
+and its time would do, but times move when they are corrected. Send named tracks
+only, until there is a better answer.
+
+**Size.** NIP-44 as first defined holds 64 KB, which is some hundreds of stars.
+Past that, split them over several events.
+
+---
+
+## 9. Data that does not depend on the library
+
+The same idea reaches past stars: anything said about music should still mean
+something to someone who does not have that music. Four rules for whatever nplay
+or the suite shares next:
+
+1. **Name the thing in full.** Artist and title as written, and the release,
+   label and catalogue number when known. Never a path, a row number or a bare
+   hash: a hash can be compared but not read.
+2. **"Not here" is a normal answer.** Show it, keep it, and pass it on. Never
+   drop an entry because it matches nothing.
+3. **Work out matches on arrival, and again after every scan.** Something that
+   means nothing today finds its track the day that track is added.
+4. **Keep what you do not understand**, so that an older app does not strip what
+   a newer one wrote.
+
+`.ndj` already follows these: it is names and times, and reads as well without
+the audio. ndisc releases carry their own names too.
+
+**How far it can go:**
+
+| | |
+|---|---|
+| **Works now** | Reading a tracklist without having its tracks; different discs per machine |
+| **Clearly possible** | Your own tracklists and stars on your own machines: small data, one person, names already spelled the same |
+| **Possible, never complete** | Matching by name. Spellings differ, white labels have none, and two tracks can share one. Rule 2 is what makes a miss harmless: the entry still reads |
+| **Not solved** | One identity for a track that everyone agrees on |
+
+For that last one the suite has a start. ndisc's **master-release key**
+(`schema/master-release-key-design-2026-07-19.md` there) is worked out from
+artist and title, so two people get the same key for the same *release* without
+asking anyone. It is not on the wire yet. A track key could be made the same
+way, but nplay's matching is looser than ndisc's now, so the two would first have
+to agree on one rule, with shared test cases. It would go beside the names, never
+in place of them.
+
+---
+
+## 10. Publishing stays separate
 
 NIP-78 says its kinds are not for exchange between apps, so a public tracklist
 needs a kind of its own, agreed across the suite. No tracklist kind was found in
 the NIPs or the registry of kinds on 2026-12-29.
 
-Nothing here has to be undone for it. The `.ndj` text would be the same; it
+**A star and a want are published differently.** Both stay private until their
+owner chooses otherwise.
+
+- **A star** can be the same one, made public. The suite already has public
+  votes on releases, but those point at a published release. A single track has
+  nothing published to point at yet, so this needs designing.
+- **A want** is a request, and it tells others what you do not have. It is
+  always sent on purpose, never because a track was starred.
+
+**A tracklist** needs nothing here undone. The `.ndj` text would be the same; it
 would be signed in the open and could link to releases. A private tracklist must
 never become public as a side effect: publishing would be its own action, one
 mix at a time.
 
 ---
 
-## 9. Order of work
+## 11. Order of work
 
-1. **Merge, on its own.** The table in § 6 as a pure function with tests. It is
+Steps 1 and 2 need no key and no network, and are worth having alone.
+
+1. **Stars that can travel**: the changes in § 8, and the list of all stars.
+2. **Merge, on its own.** The table in § 6 as a pure function with tests. It is
    the part that can lose work.
-2. **The key**, in the keyring, off by default.
-3. **Send and fetch**, by a button, for one mix.
-4. **Automatic**, once the button has proved itself.
+3. **The key**, in the keyring, off by default.
+4. **Send and fetch**, by a button: the stars first, as they are the easier
+   merge, then one mix.
+5. **Automatic**, once the button has proved itself.
 
 ---
 
-## 10. Open questions
+## 12. Open questions
 
 1. **May nplay hold a key at all?** The other way is for ndisc, which has one,
    to carry the files. That needs ndisc on every machine.
-2. **Stars.** They are private and per machine too, in the library database.
-   They could go the same way later.
-3. **How often do marks really happen on two machines?** If the answer is
-   "hardly ever", step 3 with its button may be all this needs.
+2. **How often do marks really happen on two machines?** If the answer is
+   "hardly ever", step 4 with its button may be all this needs.
+3. **What should a star on an unknown track hold on to?** (§ 8)
