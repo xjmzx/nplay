@@ -1,13 +1,10 @@
-//! What the user has to do with each track of a tracklist: it is in their
-//! library, or they have starred it to remember it.
-//!
-//! In the library means exact matches only: artist and title must be the same
+//! Which tracks of a tracklist are in the user's library. That means exact matches only: artist and title must be the same
 //! once spelling differences that mean nothing are gone. A near miss, such as
 //! another remix, is not a match.
 
-use rusqlite::{params, Connection};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use unicode_normalization::char::is_combining_mark;
 use unicode_normalization::UnicodeNormalization;
 
@@ -33,7 +30,7 @@ pub struct Owned {
 /// ndisc's `master_key::normalize_field`, copied, so that the two agree on when
 /// a name is the same. Accents, case and punctuation go, `&` and `+` are "and",
 /// and `feat` and a leading `the` are dropped. Remix names stay.
-fn normalize_field(s: &str) -> String {
+pub fn normalize_field(s: &str) -> String {
     let base: String = s.nfkd().filter(|&c| !is_combining_mark(c)).collect();
     let mut cleaned = String::with_capacity(base.len());
     for c in base.to_lowercase().chars() {
@@ -128,12 +125,17 @@ fn key_with_catalog(artist: &str, catalog: &str, title: &str) -> Option<(String,
     key(artist, &format!("{catalog} {title}"))
 }
 
+/// Artist and title as compared.
+pub type Key = (String, String);
+
+/// What a track goes by; none for one with no real name, such as "ID - ID".
+pub fn keys_of(artist: &str, title: &str) -> Vec<Key> {
+    [key(artist, title), key_of_version(artist, title)].into_iter().flatten().collect()
+}
+
 /// For each wanted track, the releases that hold it; empty when there is none.
 pub fn find(conn: &Connection, wanted: &[Wanted]) -> Result<Vec<Vec<Owned>>, String> {
-    let keys: Vec<Vec<_>> = wanted
-        .iter()
-        .map(|w| [key(&w.artist, &w.title), key_of_version(&w.artist, &w.title)].into_iter().flatten().collect())
-        .collect();
+    let keys: Vec<Vec<Key>> = wanted.iter().map(|w| keys_of(&w.artist, &w.title)).collect();
     let mut found: HashMap<(String, String), Vec<Owned>> =
         keys.iter().flatten().map(|k| (k.clone(), Vec::new())).collect();
     if found.is_empty() {
@@ -191,59 +193,10 @@ pub fn find(conn: &Connection, wanted: &[Wanted]) -> Result<Vec<Vec<Owned>>, Str
         .collect())
 }
 
-/// A line of a tracklist: artist and title, and where it stands in which mix.
-#[derive(Deserialize)]
-pub struct Line {
-    #[serde(flatten)]
-    pub track: Wanted,
-    pub index: usize,
-}
-
-#[derive(Serialize)]
-pub struct Mark {
-    pub owned: Vec<Owned>,
-    pub starred: bool,
-}
-
-/// What a star is kept under. A named track is itself wherever it is played, so
-/// its star shows in every mix. An unknown one ("ID - ID") is only that line of
-/// that mix.
-fn star_key(mix: &str, line: &Line) -> String {
-    match key(&line.track.artist, &line.track.title) {
-        Some((a, t)) => format!("{a}|{t}"),
-        None => format!("line:{}:{mix}", line.index),
-    }
-}
-
-pub fn marks(conn: &Connection, mix: &str, lines: Vec<Line>) -> Result<Vec<Mark>, String> {
-    let mut stmt = conn.prepare("SELECT key FROM starred").map_err(|e| e.to_string())?;
-    let stars = stmt
-        .query_map([], |r| r.get::<_, String>(0))
-        .and_then(|rows| rows.collect::<Result<HashSet<_>, _>>())
-        .map_err(|e| e.to_string())?;
-    let starred: Vec<bool> = lines.iter().map(|l| stars.contains(&star_key(mix, l))).collect();
-    let wanted: Vec<Wanted> = lines.into_iter().map(|l| l.track).collect();
-    let owned = find(conn, &wanted)?;
-    Ok(owned.into_iter().zip(starred).map(|(owned, starred)| Mark { owned, starred }).collect())
-}
-
-pub fn set_star(conn: &Connection, mix: &str, line: &Line, on: bool) -> Result<(), String> {
-    let k = star_key(mix, line);
-    if on {
-        conn.execute(
-            "INSERT OR IGNORE INTO starred (key, artist, title, mix) VALUES (?1, ?2, ?3, ?4)",
-            params![k, line.track.artist, line.track.title, mix],
-        )
-    } else {
-        conn.execute("DELETE FROM starred WHERE key = ?1", params![k])
-    }
-    .map(|_| ())
-    .map_err(|e| e.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::params;
 
     fn library(tracks: &[(&str, &str, &str)]) -> Connection {
         let c = Connection::open_in_memory().unwrap();
@@ -389,24 +342,6 @@ mod tests {
         let got = find(&c, &[w("x", "y"), w("b", "u"), w("a", "t")]).unwrap();
         assert_eq!(got.iter().map(Vec::len).collect::<Vec<_>>(), [0, 1, 2]);
         assert_eq!(got[1][0].label, None, "an empty label is no label");
-    }
-
-    #[test]
-    fn a_star_follows_a_named_track_but_an_unknown_one_stays_put() {
-        let c = library(&[("The Tuss", "Confederation Trough", "Alspacka")]);
-        let line = |a: &str, t: &str, index| Line { track: Wanted { artist: a.into(), title: t.into() }, index };
-        let stars = |mix: &str, lines| -> Vec<bool> {
-            marks(&c, mix, lines).unwrap().iter().map(|m| m.starred).collect()
-        };
-        set_star(&c, "/one.mp3", &line("Doc Scott", "Surgery", 3), true).unwrap();
-        set_star(&c, "/one.mp3", &line("Doc Scott", "Surgery", 3), true).unwrap();
-        set_star(&c, "/one.mp3", &line("ID", "ID", 5), true).unwrap();
-        assert_eq!(stars("/two.mp3", vec![line("doc scott", "surgery", 0), line("ID", "ID", 5)]), [true, false]);
-        assert_eq!(stars("/one.mp3", vec![line("ID", "ID", 5), line("ID", "ID", 6)]), [true, false]);
-        set_star(&c, "/two.mp3", &line("doc scott", "surgery", 0), false).unwrap();
-        assert_eq!(stars("/one.mp3", vec![line("Doc Scott", "Surgery", 3)]), [false]);
-        let both = marks(&c, "/one.mp3", vec![line("the tuss", "alspacka", 0)]).unwrap();
-        assert_eq!((both[0].owned.len(), both[0].starred), (1, false));
     }
 
     /// Against a real library and tracklist, read-only:

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Disc3, Flag, Minus, Pencil, Plus, Star, Undo2, X } from "lucide-react";
 import { cn } from "../lib/cn";
-import type { CueMark } from "../lib/tauri";
+import type { CueMark, Owned } from "../lib/tauri";
 import { MarkLane } from "./MarkLane";
 import {
   activeCue,
@@ -475,33 +475,41 @@ export function Tracklist({
   );
 }
 
-// Every track has one: a disc when it is in the library, otherwise a star to
-// remember it by, hollow until it is clicked.
+/** Where a track is in the library, for a tooltip. */
+export function ownedTitle(owned: Owned[]): string {
+  const lines = owned.map((r) => {
+    const from = [r.label, r.catalog].filter(Boolean).join(", ");
+    return `${r.artist} - ${r.album}${from ? ` (${from})` : ""}`;
+  });
+  return ["In your collection", ...lines].join("\n");
+}
+
+// Two separate things about a track: a disc when it is in the library, and a
+// star, hollow until it is clicked, when it is of interest.
 function TrackMark({ mark, onStar }: { mark?: CueMark; onStar: (on: boolean) => void }) {
-  const box = "shrink-0 self-center w-4 flex justify-center";
-  if (!mark) return <span className={box} />;
-  if (mark.owned.length > 0) {
-    const lines = mark.owned.map((r) => {
-      const from = [r.label, r.catalog].filter(Boolean).join(", ");
-      return `${r.artist} - ${r.album}${from ? ` (${from})` : ""}`;
-    });
-    const title = ["In your collection", ...lines].join("\n");
-    return (
-      <span role="img" aria-label={title} title={title} className={cn(box, "text-accent")}>
-        <Disc3 size={13} />
-      </span>
-    );
-  }
+  const box = "w-4 flex justify-center";
+  const title = mark && mark.owned.length > 0 ? ownedTitle(mark.owned) : null;
   return (
-    <button
-      onClick={() => onStar(!mark.starred)}
-      aria-pressed={mark.starred}
-      aria-label="Star this track"
-      title={mark.starred ? "Starred: click to remove" : "Star this track, to remember it"}
-      className={cn(box, mark.starred ? "text-accent" : "text-muted/50 hover:text-accent")}
-    >
-      <Star size={13} fill={mark.starred ? "currentColor" : "none"} />
-    </button>
+    <span className="shrink-0 self-center flex gap-1">
+      {title && (
+        <span role="img" aria-label={title} title={title} className={cn(box, "text-accent")}>
+          <Disc3 size={13} />
+        </span>
+      )}
+      {mark ? (
+        <button
+          onClick={() => onStar(!mark.starred)}
+          aria-pressed={mark.starred}
+          aria-label="Star this track"
+          title={mark.starred ? "Starred: click to remove" : "Star this track, as of interest"}
+          className={cn(box, mark.starred ? "text-accent" : "text-muted/50 hover:text-accent")}
+        >
+          <Star size={13} fill={mark.starred ? "currentColor" : "none"} />
+        </button>
+      ) : (
+        <span className={box} />
+      )}
+    </span>
   );
 }
 

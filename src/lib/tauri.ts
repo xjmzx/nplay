@@ -280,7 +280,13 @@ export interface Owned {
 export interface CueLine {
   artist: string;
   title: string;
-  index: number;
+}
+
+/** A mix by its file, and by the names its tracklist gives it, if any. */
+export interface Mix {
+  path: string;
+  artist: string | null;
+  title: string | null;
 }
 
 /** What the user has to do with a track of a mix: the releases in the library
@@ -290,12 +296,37 @@ export interface CueMark {
   starred: boolean;
 }
 
-export function cueMarks(mix: string, lines: CueLine[]): Promise<CueMark[]> {
+export function cueMarks(mix: Mix, lines: CueLine[]): Promise<CueMark[]> {
   return invoke("cue_marks", { mix, lines });
 }
 
-export function setCueStar(mix: string, line: CueLine, on: boolean): Promise<void> {
-  return invoke("set_cue_star", { mix, line, on });
+/** Star line `index`. A star means "of interest", in the library or not. */
+export function setCueStar(mix: Mix, lines: CueLine[], index: number, on: boolean): Promise<void> {
+  return invoke("set_cue_star", { mix, lines, index, on });
+}
+
+/** A starred track, and the mix it was starred in. */
+export interface StarredTrack {
+  id: number;
+  artist: string;
+  title: string;
+  mix: Mix;
+  /** False for an unknown track ("ID - ID"): its star belongs to one line. */
+  named: boolean;
+  owned: Owned[];
+}
+
+export function listStars(): Promise<StarredTrack[]> {
+  return invoke("list_stars");
+}
+
+export function setStar(id: number, on: boolean): Promise<void> {
+  return invoke("set_star", { id, on });
+}
+
+/** Stars on unknown tracks of this mix whose line can't be told any more. */
+export function unplacedStars(mix: Mix, lines: CueLine[]): Promise<number[]> {
+  return invoke("unplaced_stars", { mix, lines });
 }
 
 /** The sound of a mix over its length, for the progress bar. */

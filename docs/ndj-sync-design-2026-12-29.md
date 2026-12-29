@@ -1,6 +1,6 @@
 # Your own tracklists and stars on every machine (design)
 
-**Status:** proposed · 2026-12-29 · nothing built
+**Status:** proposed · 2026-12-29 · step 1 of [§ 11](#11-order-of-work) built, nothing else
 **Goal:** mark a mix or star a track on one machine and find it on the others,
 without anyone else being able to read it. It must be of use there even when
 that machine has neither the mix nor the track.
@@ -167,8 +167,8 @@ is of interest and not here: a want. Each machine works that out for itself, as
 it does the disc, and the want ends by itself when the track arrives. The star
 stays.
 
-**The star goes beside the disc.** Today the disc replaces it, so a track you
-own cannot be starred. The two say different things, and both should show.
+**The star goes beside the disc.** The two say different things, so both show,
+and a track you own can be starred.
 
 **What is sent.** One event for all stars, private like the tracklists, with
 `d` = `nplay:stars`. For each star: artist and title as written, the mix it was
@@ -184,29 +184,30 @@ change to it wins, and nobody is asked. The worst case is one star to click
 again. "Off" has to be kept and sent, or a removed star comes back from the
 other machine.
 
-**What has to change first.** Most of this is in `owned.rs` and the `starred`
-table; the last two are in the interface:
+**What had to change first.** Built in `stars.rs`, with a new table, `stars`. The
+older one, `starred`, is copied from and never changed.
 
-| Today | Needed |
+| Before | Now |
 |---|---|
 | Removing a star deletes its row | Keep the row, marked off, with the time |
 | The mix is kept as a file path | Keep its artist and title |
 | Stars are found by a stored key, so a change to the matching rules can lose one | Make the keys again from the stored names when the rules change |
-| An unknown track ("ID - ID") is starred by path and line number, so moving the file or adding a line above it moves or loses the star | A better anchor; see below |
+| An unknown track ("ID - ID") is starred by path and line number, so moving the file or adding a line above it moves or loses the star | The lines before and after are kept too, and the mix's names |
 | "(X Mix)" and "(Remixed by X)" are one track for the disc but two for the star | One rule for both |
 | Stars show only inside a mix that has the track | A list of all stars, each with the mix it came from |
-| The disc hides the star | Show both |
+| The disc hides the star | Both show |
 
-Under rule 1, the stars already there stay as they are. A star on an unknown track
-whose line no longer fits is listed as such, not moved to another line.
+A star on an unknown track whose line can't be told for certain is listed as
+such, not moved to another line.
 
 In the list, "not in this library" is a filter, and that is the wants list. The
 list is useful without any sync, and is what makes a star worth sending to
 a machine without the mix.
 
-**Unknown tracks stay behind at first.** One has no name to travel by. Its mix
-and its time would do, but times move when they are corrected. Send named tracks
-only, until there is a better answer.
+**Unknown tracks stay behind at first.** One has no name to travel by. The lines
+either side of it hold it in place on one machine, but two machines may have
+corrected those lines differently. Send named tracks only, until this has proved
+itself.
 
 **Size.** NIP-44 as first defined holds 64 KB, which is some hundreds of stars.
 Past that, split them over several events.
@@ -278,6 +279,7 @@ mix at a time.
 Steps 1 and 2 need no key and no network, and are worth having alone.
 
 1. **Stars that can travel**: the changes in § 8, and the list of all stars.
+   *Built 2026-12-29.*
 2. **Merge, on its own.** The table in § 6 as a pure function with tests. It is
    the part that can lose work.
 3. **The key**, in the keyring, off by default.
@@ -293,4 +295,4 @@ Steps 1 and 2 need no key and no network, and are worth having alone.
    to carry the files. That needs ndisc on every machine.
 2. **How often do marks really happen on two machines?** If the answer is
    "hardly ever", step 4 with its button may be all this needs.
-3. **What should a star on an unknown track hold on to?** (§ 8)
+3. **Are the lines either side enough to send a star on an unknown track?** (§ 8)

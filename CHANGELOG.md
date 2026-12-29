@@ -7,10 +7,10 @@ app's own semver, below.
 
 ## Unreleased
 
-### Added — a mark on every track of a mix
+### Added — a disc and a star for the tracks of a mix
 
-Each track in a mix's tracklist has a mark beside it, and so has the playing
-track when the panel is collapsed.
+They stand beside each track in a mix's tracklist, and beside the playing track
+when the panel is collapsed.
 
 - **A disc: it is in your library.** Hover for the release, with its label and
   catalogue number where ndisc has them. Artist and title must both match:
@@ -19,13 +19,18 @@ track when the panel is collapsed.
   scan the library once for that. "Link & E621" is "E621 & Link", "vs" is "v",
   "Part 2" is "Pt. II", and "SKA 028 A1" is A1 on SKA028.
   A remix may be worded another way: "(X Mix)" is "(Remixed by X)".
-- **A star: it is not.** Click to fill it, to remember the track or look for it
-  later. A named track is starred in every mix that plays it; an unknown one
-  ("ID - ID") only on that line. When a starred track reaches your library, the
-  disc takes over.
+- **A star: it is of interest.** Click to fill it, whether you have the track or
+  not. A named track is starred in every mix that plays it; an unknown one
+  ("ID - ID") only on that line, which it follows when lines are added or the
+  mix is moved. If its line can't be told any more, no other line is starred.
+
+The star button at the top lists every starred track and the mix it came from.
+**Not in this library** leaves the ones you don't have: each goes from there by
+itself once a scan finds it.
 
 Stars are kept in nplay's library, not in the `.ndj` file, and are not
-published.
+published. One you take away is kept too, marked off. Stars from an earlier
+build are copied over, and the old copy is left as it was.
 
 ### Added — see the mix, and mark it on the bar
 

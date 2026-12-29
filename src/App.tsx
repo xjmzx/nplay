@@ -30,6 +30,7 @@ import {
   SkipForward,
   Square,
   Table,
+  Star,
 } from "lucide-react";
 import { cn } from "./lib/cn";
 import { Section } from "./components/Section";
@@ -45,7 +46,7 @@ import {
 import { NowPlaying } from "./components/NowPlaying";
 import { Lyrics, LyricsEditor } from "./components/Lyrics";
 import { CurrentCue, Tracklist } from "./components/Tracklist";
-import { formatNdj, importNdj, outOfOrder, parseNdj, splitCue } from "./lib/ndj";
+import { formatNdj, importNdj, mixLines, mixOf, outOfOrder, parseNdj } from "./lib/ndj";
 import { PlayerBar } from "./components/PlayerBar";
 import { Playlist, type PlaylistSortKey } from "./components/Playlist";
 import { ScanProgressBar, scanStatusText } from "./components/ScanProgressBar";
@@ -88,6 +89,7 @@ import {
   type SoundShape,
   type CueLine,
   type CueMark,
+  type Mix,
   tracksByPaths,
   writeTextFile,
   type Album,
@@ -98,6 +100,7 @@ import {
   type LibrarySource,
 } from "./lib/tauri";
 import { buildXspf, parseXspf, type XspfItem } from "./lib/xspf";
+import { Stars } from "./components/Stars";
 import { VersionChip } from "./components/VersionChip";
 
 const VOLUME_KEY = "nplay.volume";
@@ -280,6 +283,7 @@ export default function App() {
   const [scanError, setScanError] = useState<string | null>(null);
   const [progress, setProgress] = useState<ScanProgress | null>(null);
   const [healthOpen, setHealthOpen] = useState(false);
+  const [starsOpen, setStarsOpen] = useState(false);
   const lastScannedAt = stats?.lastScannedAt ?? null;
 
   // The playlist IS the play queue: `index` points at the track playing
@@ -457,15 +461,11 @@ export default function App() {
   const [starVersion, setStarVersion] = useState(0);
   const asked = useMemo(() => {
     if (!ndj) return null;
-    const lines: CueLine[] = parseNdj(ndj.text).cues.map((c, index) => {
-      const { artist, title } = splitCue(c.text);
-      return { artist: artist ?? "", title, index };
-    });
-    return JSON.stringify({ mix: ndj.track, lines });
+    return JSON.stringify({ mix: mixOf(ndj.track, ndj.text), lines: mixLines(ndj.text) });
   }, [ndj]);
   useEffect(() => {
     if (asked === null) return;
-    const { mix, lines } = JSON.parse(asked) as { mix: string; lines: CueLine[] };
+    const { mix, lines } = JSON.parse(asked) as { mix: Mix; lines: CueLine[] };
     let alive = true;
     cueMarks(mix, lines)
       .then((marks) => {
@@ -480,8 +480,8 @@ export default function App() {
   const cueMarkList = marksFor !== null && marksFor.asked === asked ? marksFor.marks : NO_MARKS;
   const starCue = (index: number, on: boolean) => {
     if (asked === null) return;
-    const { mix, lines } = JSON.parse(asked) as { mix: string; lines: CueLine[] };
-    setCueStar(mix, lines[index], on)
+    const { mix, lines } = JSON.parse(asked) as { mix: Mix; lines: CueLine[] };
+    setCueStar(mix, lines, index, on)
       .then(() => setStarVersion((v) => v + 1))
       .catch((e) => console.error("star", e));
   };
@@ -1622,6 +1622,14 @@ export default function App() {
           >
             <Activity size={14} />
           </button>
+          <button
+            onClick={() => setStarsOpen(true)}
+            title="Starred tracks, from every mix"
+            aria-label="Starred tracks"
+            className={hdrBtn}
+          >
+            <Star size={14} />
+          </button>
           <span className="w-px h-6 bg-surface shrink-0 mx-2" aria-hidden="true" />
           <div className="inline-flex gap-1">
             <ToolbarIconButton
@@ -2030,6 +2038,9 @@ export default function App() {
         }
       />
 
+      {starsOpen && (
+        <Stars onClose={() => setStarsOpen(false)} onChanged={() => setStarVersion((v) => v + 1)} />
+      )}
       <Health
         open={healthOpen}
         onClose={() => setHealthOpen(false)}

@@ -1,6 +1,8 @@
 // `.ndj` tracklists: which track of a DJ mix comes in when. The format, and the
 // reasons for it, are in schema/ndj-v1.md. Times are whole milliseconds here.
 
+import type { CueLine, Mix } from "./tauri";
+
 export interface Cue {
   /** Milliseconds into the mix; null while the track is not timed yet. */
   t: number | null;
@@ -67,6 +69,22 @@ export function splitCue(text: string): { artist: string | null; title: string }
   const artist = text.slice(0, Math.max(0, at)).trim();
   const title = text.slice(at + 3).trim();
   return at > 0 && artist && title ? { artist, title } : { artist: null, title: text };
+}
+
+/** The lines of a mix as the library and the stars are asked about them. */
+export function mixLines(text: string): CueLine[] {
+  return parseNdj(text).cues.map((c) => {
+    const { artist, title } = splitCue(c.text);
+    return { artist: artist ?? "", title };
+  });
+}
+
+/** A mix by its file, and by the names in its `[ar:]` and `[ti:]`. */
+export function mixOf(path: string, text: string): Mix {
+  const { headers } = parseNdj(text);
+  const value = (name: string) =>
+    headers.find((h) => h.toLowerCase().startsWith(`[${name}:`))?.slice(name.length + 2, -1).trim() || null;
+  return { path, artist: value("ar"), title: value("ti") };
 }
 
 /** The timed track playing at `ms`, or -1 before the first. */

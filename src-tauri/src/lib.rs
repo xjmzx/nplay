@@ -12,6 +12,7 @@
 mod file_decoder;
 mod owned;
 mod shape;
+mod stars;
 mod tools;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -200,9 +201,8 @@ CREATE TABLE IF NOT EXISTS acknowledged (
   acked_at  INTEGER NOT NULL DEFAULT (strftime('%s','now'))
 );
 
--- Tracks of a mix's tracklist the user has starred, to remember or look for.
--- Theirs, not derived from disk, so it survives scans too. `key` is made by
--- owned::star_key; the names are kept as they were written.
+-- Stars as nplay kept them at first. Only read now, and never changed: stars.rs
+-- copies them to `stars`, and this stays as the copy from before.
 CREATE TABLE IF NOT EXISTS starred (
   key        TEXT PRIMARY KEY,
   artist     TEXT NOT NULL,
@@ -246,6 +246,7 @@ fn open(app: &AppHandle) -> Result<Connection, String> {
     )
     .map_err(|e| e.to_string())?;
     conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+    conn.execute_batch(stars::SCHEMA).map_err(|e| e.to_string())?;
     // Migrate DBs created before `playable` existed (next scan repopulates it).
     let _ = conn.execute(
         "ALTER TABLE tracks ADD COLUMN playable INTEGER NOT NULL DEFAULT 1",
@@ -2060,17 +2061,45 @@ async fn save_track_ndj(path: String, text: String) -> Result<(), String> {
 /// For each line of a mix's tracklist, the releases in the library that hold the
 /// track, and its star. Off the main thread: it reads every track's name.
 #[tauri::command]
-async fn cue_marks(app: AppHandle, mix: String, lines: Vec<owned::Line>) -> Result<Vec<owned::Mark>, String> {
-    tauri::async_runtime::spawn_blocking(move || owned::marks(&open(&app)?, &mix, lines))
-        .await
-        .map_err(|e| e.to_string())?
+async fn cue_marks(app: AppHandle, mix: stars::Mix, lines: Vec<owned::Wanted>) -> Result<Vec<stars::Mark>, String> {
+    with_library(app, move |c| stars::marks(c, &mix, lines)).await
+}
+
+/// Star line `index` of a mix, or take its star away. All the lines come along:
+/// they are what tells one unknown track from another.
+#[tauri::command]
+async fn set_cue_star(
+    app: AppHandle,
+    mix: stars::Mix,
+    lines: Vec<owned::Wanted>,
+    index: usize,
+    on: bool,
+) -> Result<(), String> {
+    with_library(app, move |c| stars::set(c, &mix, &lines, index, on)).await
+}
+
+/// Every star, and whether the track is in this library.
+#[tauri::command]
+async fn list_stars(app: AppHandle) -> Result<Vec<stars::Listed>, String> {
+    with_library(app, |c| stars::list(c)).await
 }
 
 #[tauri::command]
-async fn set_cue_star(app: AppHandle, mix: String, line: owned::Line, on: bool) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || owned::set_star(&open(&app)?, &mix, &line, on))
-        .await
-        .map_err(|e| e.to_string())?
+async fn set_star(app: AppHandle, id: i64, on: bool) -> Result<(), String> {
+    with_library(app, move |c| stars::set_by_id(c, id, on)).await
+}
+
+/// The stars on unknown tracks of this mix whose line can't be told any more.
+#[tauri::command]
+async fn unplaced_stars(app: AppHandle, mix: stars::Mix, lines: Vec<owned::Wanted>) -> Result<Vec<i64>, String> {
+    with_library(app, move |c| stars::unplaced(c, &mix, &lines)).await
+}
+
+async fn with_library<T: Send + 'static>(
+    app: AppHandle,
+    f: impl FnOnce(&Connection) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || f(&open(&app)?)).await.map_err(|e| e.to_string())?
 }
 
 /// The sound of a mix over its length, for the progress bar (see shape.rs).
@@ -2950,6 +2979,9 @@ pub fn run() {
             save_track_ndj,
             cue_marks,
             set_cue_star,
+            list_stars,
+            set_star,
+            unplaced_stars,
             sound_shape,
             default_playlist_dir,
             library_db_path,
