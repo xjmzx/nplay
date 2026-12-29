@@ -296,3 +296,7 @@ Steps 1 and 2 need no key and no network, and are worth having alone.
 2. **How often do marks really happen on two machines?** If the answer is
    "hardly ever", step 4 with its button may be all this needs.
 3. **Are the lines either side enough to send a star on an unknown track?** (§ 8)
+4. **What makes the `d` tag?** § 5 uses the user's secret key, but the suite has
+   phones sign only through the remote signer, which never gives the key out. A
+   phone could not find the same record. It needs a secret both can have, such as
+   one made once and stored encrypted to yourself. Settle it before step 4.
