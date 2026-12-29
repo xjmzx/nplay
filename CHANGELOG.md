@@ -17,7 +17,8 @@ track when the panel is collapsed.
   another remix does not count, and nor does "untitled".
   A track on a compilation or a remix collection is found by its own artist;
   scan the library once for that. "Link & E621" is "E621 & Link", "vs" is "v",
-  "Part 2" is "Pt. II".
+  "Part 2" is "Pt. II", and "SKA 028 A1" is A1 on SKA028.
+  A remix may be worded another way: "(X Mix)" is "(Remixed by X)".
 - **A star: it is not.** Click to fill it, to remember the track or look for it
   later. A named track is starred in every mix that plays it; an unknown one
   ("ID - ID") only on that line. When a starred track reaches your library, the
