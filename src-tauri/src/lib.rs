@@ -169,6 +169,7 @@ CREATE TABLE IF NOT EXISTS tracks (
   album_id    INTEGER NOT NULL,
   path        TEXT NOT NULL UNIQUE,
   title       TEXT NOT NULL,
+  artist      TEXT,
   track_no    INTEGER,
   disc_no     INTEGER,
   duration    REAL,
@@ -250,6 +251,9 @@ fn open(app: &AppHandle) -> Result<Connection, String> {
         "ALTER TABLE tracks ADD COLUMN playable INTEGER NOT NULL DEFAULT 1",
         [],
     );
+    // The track's own artist, where the file names one: on a compilation or a
+    // remix collection it is not the album's. NULL until the next scan.
+    let _ = conn.execute("ALTER TABLE tracks ADD COLUMN artist TEXT", []);
     // Label / catalog are enrichment joined from ndisc's catalogue export, not
     // read from the files — only ~28% of them carry a label tag, where ndisc has
     // it for ~77% of the catalogue. Populated by apply_catalogue().
@@ -619,6 +623,8 @@ struct FileMeta {
     is_video: bool,
     title: Option<String>,
     artist: Option<String>,
+    /// The track's own artist; `artist` above prefers the album's.
+    track_artist: Option<String>,
     album: Option<String>,
     year: Option<i64>,
     track_no: Option<i64>,
@@ -725,6 +731,7 @@ fn read_meta(path: &Path) -> FileMeta {
         is_video: is_video(path),
         title: None,
         artist: None,
+        track_artist: None,
         album: None,
         year: None,
         track_no: None,
@@ -759,6 +766,7 @@ fn read_meta(path: &Path) -> FileMeta {
             .get_string(&ItemKey::AlbumArtist)
             .or_else(|| tag.get_string(&ItemKey::TrackArtist))
             .and_then(tag_text);
+        m.track_artist = tag.get_string(&ItemKey::TrackArtist).and_then(tag_text);
         m.album = tag.get_string(&ItemKey::AlbumTitle).and_then(tag_text);
         m.year = tag
             .get_string(&ItemKey::Year)
@@ -1276,8 +1284,8 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
                 let path = t.path.to_string_lossy().to_string();
                 tx.execute(
                     "INSERT OR IGNORE INTO tracks
-                     (album_id, path, title, track_no, disc_no, duration, codec, sample_rate, bit_depth, is_video, playable)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                     (album_id, path, title, track_no, disc_no, duration, codec, sample_rate, bit_depth, is_video, playable, artist)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                     params![
                         album_id,
                         path,
@@ -1290,6 +1298,7 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
                         t.bit_depth,
                         t.is_video as i64,
                         t.playable as i64,
+                        t.track_artist,
                     ],
                 )
                 .map_err(|e| e.to_string())?;

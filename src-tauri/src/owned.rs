@@ -55,8 +55,46 @@ fn normalize_field(s: &str) -> String {
     toks.join(" ")
 }
 
+/// The same people in either order: "Link & E621" is "E621 & Link". A "v" is a
+/// "vs", but only between two names.
+fn same_people(artist: &str) -> String {
+    let toks: Vec<&str> = artist.split(' ').collect();
+    let mut names: Vec<String> = vec![String::new()];
+    for (i, t) in toks.iter().enumerate() {
+        if ["and", "vs", "v", "versus"].contains(t) && i > 0 && i + 1 < toks.len() {
+            names.push(String::new());
+        } else {
+            names.last_mut().unwrap().push_str(t);
+        }
+    }
+    names.sort();
+    names.join(" and ")
+}
+
+/// The same number however it is written: "Pt. II" is "Part 2". A title that
+/// opens with the numeral keeps it, and a lone I, V or X is too often a letter.
+fn same_number(title: &str) -> String {
+    title
+        .split(' ')
+        .enumerate()
+        .map(|(i, t)| match t {
+            "pt" => "part",
+            _ if i == 0 => t,
+            "ii" => "2",
+            "iii" => "3",
+            "iv" => "4",
+            "vi" => "6",
+            "vii" => "7",
+            "viii" => "8",
+            "ix" => "9",
+            t => t,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn key(artist: &str, title: &str) -> Option<(String, String)> {
-    let k = (normalize_field(artist), normalize_field(title));
+    let k = (same_people(&normalize_field(artist)), same_number(&normalize_field(title)));
     let known = |s: &String| !PLACEHOLDERS.contains(&s.as_str());
     // Then without the spaces, as ndisc's duplicate check compares: "wheres" is
     // "where's", which the step above leaves as two words.
@@ -73,7 +111,7 @@ pub fn find(conn: &Connection, wanted: &[Wanted]) -> Result<Vec<Vec<Owned>>, Str
     }
     let mut stmt = conn
         .prepare(
-            "SELECT t.title, a.artist, a.album, a.label, a.catalog
+            "SELECT t.title, a.artist, a.album, a.label, a.catalog, t.artist
                FROM tracks t JOIN albums a ON a.id = t.album_id
               ORDER BY a.year, a.album COLLATE NOCASE, t.id",
         )
@@ -88,9 +126,12 @@ pub fn find(conn: &Connection, wanted: &[Wanted]) -> Result<Vec<Vec<Owned>>, Str
             label: col(3)?.filter(|s| !s.trim().is_empty()),
             catalog: col(4)?.filter(|s| !s.trim().is_empty()),
         };
-        // A compilation keeps the track's artist in its title: "Artist - Title".
+        // A compilation is under "Various Artists" and a remix collection under
+        // the remixer, so the track's own artist counts as well: from its tag,
+        // or from a title kept as "Artist - Title".
+        let own = col(5)?.and_then(|a| key(&a, &title));
         let inside = title.split_once(" - ").and_then(|(a, t)| key(a, t));
-        for k in [key(&owned.artist, &title), inside].into_iter().flatten() {
+        for k in [key(&owned.artist, &title), own, inside].into_iter().flatten() {
             if let Some(list) = found.get_mut(&k) {
                 if !list.contains(&owned) {
                     list.push(owned.clone());
@@ -202,6 +243,41 @@ mod tests {
         let c = library(&[("Various Artists", "Soundboy Punishments", "Appleblim - Gold And Silver")]);
         assert_eq!(albums(&c, "appleblim", "gold and silver"), ["Soundboy Punishments"]);
         assert!(albums(&c, "shackleton", "gold and silver").is_empty());
+    }
+
+    #[test]
+    fn a_track_is_found_under_its_own_artist_as_well_as_the_albums() {
+        let c = library(&[("Aphex Twin", "26 Mixes For Cash", "Falling Free (Aphex Twin Remix)")]);
+        c.execute("UPDATE tracks SET artist = 'Curve'", []).unwrap();
+        for artist in ["curve", "aphex twin"] {
+            assert_eq!(albums(&c, artist, "falling free (aphex twin remix)"), ["26 Mixes For Cash"]);
+        }
+        assert!(albums(&c, "curve", "falling free").is_empty());
+    }
+
+    #[test]
+    fn names_in_either_order_and_numbers_in_either_style_match() {
+        let c = library(&[
+            ("E621 & Link", "Antacid", "Antacid"),
+            ("E621 & Link", "Antacid", "Antacid II"),
+            ("E621 & Link", "Remixes", "Antacid II (Jedi Knights Remix)"),
+            ("Surgeon", "Whose Bad Hands Are These?", "Bad Hands, Pt. 2"),
+            ("Ad Vanz v Gescom", "Split Series #2", "Viral"),
+        ]);
+        assert_eq!(albums(&c, "link & e621", "antacid 2"), ["Antacid"]);
+        assert_eq!(albums(&c, "link + e621", "antacid 2 (jedi knights remix)"), ["Remixes"]);
+        assert_eq!(albums(&c, "surgeon", "bad hands part ii"), ["Whose Bad Hands Are These?"]);
+        assert_eq!(albums(&c, "gescom vs ad vanz", "viral"), ["Split Series #2"]);
+        assert!(albums(&c, "link & e621", "antacid 3").is_empty());
+        assert!(albums(&c, "link", "antacid 2").is_empty(), "one of two names is not both");
+        assert!(albums(&c, "surgeon", "bad hands").is_empty());
+    }
+
+    #[test]
+    fn a_letter_is_not_taken_for_a_number_or_a_versus() {
+        assert_ne!(key("a", "planet v"), key("a", "planet 5"));
+        assert_ne!(key("a", "iv"), key("a", "4"));
+        assert_ne!(key("v vliezwei", "x"), key("vliezwei", "x"));
     }
 
     #[test]

@@ -15,6 +15,9 @@ track when the panel is collapsed.
 - **A disc: it is in your library.** Hover for the release, with its label and
   catalogue number where ndisc has them. Artist and title must both match:
   another remix does not count, and nor does "untitled".
+  A track on a compilation or a remix collection is found by its own artist;
+  scan the library once for that. "Link & E621" is "E621 & Link", "vs" is "v",
+  "Part 2" is "Pt. II".
 - **A star: it is not.** Click to fill it, to remember the track or look for it
   later. A named track is starred in every mix that plays it; an unknown one
   ("ID - ID") only on that line. When a starred track reaches your library, the
