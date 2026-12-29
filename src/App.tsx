@@ -1342,17 +1342,18 @@ export default function App() {
     <div className="h-full flex flex-col bg-bg text-fg">
       {/* Header — every control lives here (the bottom bar keeps only seek
           and volume). Left: theme glyph + version chip, the panel buttons
-          (Home is three: one per cover size), the collection pills, search.
-          Centre: transport. Right: scan + health, then the view switch.
-          One row from 1200px, centred on the transport; narrower, it wraps. */}
+          (Home is three: one per cover size), search. Centre: transport.
+          Right: the collections, scan + health, then the view switch.
+          One row from 1100px (the opening size is 1104 with text at 125%),
+          centred on the transport when there is room; narrower, it wraps. */}
       <header
         className="relative m-4 mb-0 shrink-0 rounded-lg bg-panel shadow-md px-4 py-3
-                   flex flex-wrap items-center gap-x-4 gap-y-2
-                   min-[1200px]:grid min-[1200px]:grid-cols-[1fr_auto_1fr]"
+                   flex flex-wrap items-center gap-x-3 min-[1280px]:gap-x-4 gap-y-2
+                   min-[1100px]:grid min-[1100px]:grid-cols-[1fr_auto_1fr]"
       >
         {/* No min-w-0: the group keeps its content width, so a narrow window
             wraps the transport onto a second row instead of overlapping it. */}
-        <div className="flex items-center gap-3 flex-1">
+        <div className="flex items-center gap-2 min-[1280px]:gap-3 flex-1">
           {/* Theme switch: [n], drawn in the theme's own colour. */}
           <button
             type="button"
@@ -1455,55 +1456,9 @@ export default function App() {
             })}
           </div>
 
-          {/* Collections (roots.json): a 2×5 pack of pills, more columns if
-              there are more. Outline = empty slot, dim = a collection out of
-              view, bright = in view. Click one to show only it; click the lone
-              bright one again for all. Names on hover. */}
-          {(library || view === "table") && sources.length > 0 && (
-            <div
-              className="grid grid-rows-2 grid-flow-col gap-1 shrink-0"
-              role="group"
-              aria-label="Collections"
-            >
-              {Array.from(
-                { length: Math.max(10, sources.length + (sources.length % 2)) },
-                (_, i) => sources[i] ?? null,
-              ).map((s, i) => {
-                if (!s)
-                  return (
-                    <span
-                      key={`empty-${i}`}
-                      className="w-5 h-2.5 rounded-full border border-surfaceHover"
-                      aria-hidden="true"
-                    />
-                  );
-                const selected = sourceFilter === s.name;
-                const inView = !sourceFilter || selected;
-                return (
-                  <button
-                    key={s.name}
-                    onClick={() => setSourceFilter(selected ? "" : s.name)}
-                    aria-pressed={selected}
-                    aria-label={`Collection ${s.name}`}
-                    title={`${s.name} — ${s.path}${
-                      s.exists ? "" : " (not found or not readable — a drive not mounted, or the app not allowed to read it?)"
-                    }${selected ? "\nClick to show every collection" : ""}`}
-                    className={cn(
-                      "w-5 h-2.5 rounded-full transition-colors",
-                      !s.exists
-                        ? "bg-warn/60 hover:bg-warn"
-                        : inView
-                          ? "bg-fg hover:bg-fg/80"
-                          : "bg-fg/25 hover:bg-fg/50",
-                    )}
-                  />
-                );
-              })}
-            </div>
-          )}
           {offlineStop && (
             <span
-              className="text-xs text-warn shrink-0"
+              className="min-w-[6rem] truncate text-xs text-warn"
               title="Playback stopped: this collection's folder is not there (drive ejected, or the app may not read it). Reconnect it and press play."
             >
               {offlineStop} not found — stopped
@@ -1512,7 +1467,7 @@ export default function App() {
 
           {/* Library search: filters Home and the Collection. */}
           {library && (
-            <div className="relative flex-1 min-w-[6rem] max-w-[14rem]">
+            <div className="relative flex-1 min-w-[5.5rem] max-w-[22rem]">
               <Search
                 size={13}
                 className="absolute left-2 top-1/2 -translate-y-1/2 text-fg/55 pointer-events-none"
@@ -1520,7 +1475,7 @@ export default function App() {
               <input
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
-                placeholder="Search library…"
+                placeholder="Search…"
                 aria-label="Search the collection"
                 className="w-full min-w-0 h-8 pl-7 pr-2 bg-surface text-fg text-[12px] placeholder:text-muted focus:outline-none focus:ring-1 focus:ring-accent/40"
               />
@@ -1529,7 +1484,7 @@ export default function App() {
         </div>
 
         {/* Master transport — mirrors the bottom bar; matches smpl's header. */}
-        <div className="inline-flex gap-1 shrink-0 min-[1200px]:justify-self-center">
+        <div className="inline-flex gap-1 shrink-0 min-[1100px]:justify-self-center">
           <button
             onClick={toggleShuffle}
             title={shuffle ? "Shuffle: on" : "Shuffle: off"}
@@ -1597,15 +1552,62 @@ export default function App() {
           </button>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0 ml-auto justify-self-end">
+        <div className="flex items-center gap-1 flex-1 min-[1100px]:min-w-0 justify-end">
+          {/* Collections (roots.json), on their own between the transport and
+              the right-hand buttons: a 2×5 grid as tall as a button, more
+              columns if there are more. Outline = empty slot, dim = a
+              collection out of view, bright = in view. Click one to show only
+              it; click the lone bright one again for all. Names on hover. */}
+          {(library || view === "table") && sources.length > 0 && (
+            <div
+              className="grid grid-rows-2 grid-flow-col gap-1 shrink-0 mr-auto pr-3 min-[1100px]:ml-auto"
+              role="group"
+              aria-label="Collections"
+            >
+              {Array.from(
+                { length: Math.max(10, sources.length + (sources.length % 2)) },
+                (_, i) => sources[i] ?? null,
+              ).map((s, i) => {
+                if (!s)
+                  return (
+                    <span
+                      key={`empty-${i}`}
+                      className="w-6 min-[1280px]:w-8 h-3.5 border border-surfaceHover"
+                      aria-hidden="true"
+                    />
+                  );
+                const selected = sourceFilter === s.name;
+                const inView = !sourceFilter || selected;
+                return (
+                  <button
+                    key={s.name}
+                    onClick={() => setSourceFilter(selected ? "" : s.name)}
+                    aria-pressed={selected}
+                    aria-label={`Collection ${s.name}`}
+                    title={`${s.name} — ${s.path}${
+                      s.exists ? "" : " (not found or not readable — a drive not mounted, or the app not allowed to read it?)"
+                    }${selected ? "\nClick to show every collection" : ""}`}
+                    className={cn(
+                      "w-6 min-[1280px]:w-8 h-3.5 transition-colors",
+                      !s.exists
+                        ? "bg-warn/60 hover:bg-warn"
+                        : inView
+                          ? "bg-fg hover:bg-fg/80"
+                          : "bg-fg/25 hover:bg-fg/50",
+                    )}
+                  />
+                );
+              })}
+            </div>
+          )}
           {scanning && (
-            <span className="w-44 truncate text-right text-[11px] text-accent font-mono tabular-nums mr-1">
+            <span className="flex-1 min-w-0 max-w-[11rem] truncate text-right text-[11px] text-accent font-mono tabular-nums mr-1">
               {scanStatusText(progress)}
             </span>
           )}
           {!scanning && scanError && (
             <span
-              className="w-44 truncate text-right text-[11px] text-warn font-mono mr-1"
+              className="flex-1 min-w-0 max-w-[11rem] truncate text-right text-[11px] text-warn font-mono mr-1"
               title={`Scan failed: ${scanError}`}
             >
               scan failed: {scanError}
@@ -1616,13 +1618,13 @@ export default function App() {
             disabled={scanning}
             title={
               scanning
-                ? "Scanning…"
-                : `Scan the library — ${albumCount} albums${stats ? ` · ${stats.tracks} tracks` : ""}${
+                ? scanStatusText(progress) || "Scanning…"
+                : `${scanError ? `Scan failed: ${scanError}\n` : ""}Scan the library — ${albumCount} albums${stats ? ` · ${stats.tracks} tracks` : ""}${
                     lastScannedAt != null ? ` · scanned ${fmtAgo(lastScannedAt)}` : ""
                   }`
             }
             aria-label="Scan library"
-            className={cn(hdrBtn, scanning && "bg-surfaceHover")}
+            className={cn(hdrBtn, scanning && "bg-surfaceHover", !scanning && scanError && "text-warn")}
           >
             {scanning ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
           </button>

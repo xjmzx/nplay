@@ -7,6 +7,17 @@ app's own semver, below.
 
 ## Unreleased
 
+### Changed — collections stand on their own in the header
+
+- The collection buttons are now a grid of rectangles as tall as the other
+  buttons, in the open space right of the transport. Each has over twice the
+  area to click. They work as before.
+- Search takes the room they left, and grows further in a wide window.
+- The header fits on one row at the size nplay opens at, with slightly
+  narrower collection buttons there.
+- In a narrow window the scan progress text shortens. The scan button's tooltip
+  has it in full, and the button turns the warning colour if a scan failed.
+
 ### Removed — the Current view
 
 It showed ndisc's feed notes, which ndisc, nview and the glmps sites all show
