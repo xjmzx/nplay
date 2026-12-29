@@ -5,7 +5,7 @@ siblings (ndisc / ndisc.view / glmps), nplay is a local player and **not** a
 participant in the ndisc Nostr wire contract, so it tracks a single axis: this
 app's own semver, below.
 
-## Unreleased
+## 0.11.0 — 2026-12-30
 
 ### Added — ndisc's collections
 
@@ -18,7 +18,7 @@ app's own semver, below.
 - Past ten, the first slot becomes a chevron. It shows the rest in rows below,
   until it or a collection is clicked.
 - They come from ndisc's `catalogue.json`, read at launch, after a scan, and by
-  the quick update below. It needs the ndisc release that shares them.
+  the quick update below. It needs ndisc 0.20.0.
 
 ### Added — a quick update from ndisc
 
