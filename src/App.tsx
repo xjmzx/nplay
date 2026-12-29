@@ -20,7 +20,6 @@ import {
   MicVocal,
   Pause,
   Play,
-  Radio,
   RefreshCw,
   Repeat,
   Repeat1,
@@ -34,7 +33,6 @@ import {
 } from "lucide-react";
 import { cn } from "./lib/cn";
 import { Section } from "./components/Section";
-import { CurrentView } from "./components/CurrentView";
 import { LibraryTree, recentSince, type SortKey } from "./components/LibraryTree";
 import { HomeGrid } from "./components/HomeGrid";
 import {
@@ -279,9 +277,7 @@ export default function App() {
   const [albums, setAlbums] = useState<Album[]>([]);
   const [stats, setStats] = useState<LibraryStats | null>(null);
   // Main work area: the column layout, or the flat sortable table view.
-  const [view, setView] = useState<"library" | "table" | "current">(
-    "library",
-  );
+  const [view, setView] = useState<"library" | "table">("library");
   // Bumped on each library refresh so the table view reloads after a scan.
   const [libVersion, setLibVersion] = useState(0);
   const [loadingAlbums, setLoadingAlbums] = useState(true);
@@ -1673,14 +1669,6 @@ export default function App() {
             >
               <Table size={14} />
             </ToolbarIconButton>
-            <ToolbarIconButton
-              tone="digital"
-              pressed={view === "current"}
-              title="Current — release feed channel"
-              onClick={() => setView("current")}
-            >
-              <Radio size={14} />
-            </ToolbarIconButton>
           </div>
         </div>
         {/* Scan meter: a thin line along the header's bottom edge. */}
@@ -1701,10 +1689,6 @@ export default function App() {
             currentTrackId={current?.id ?? null}
             onPlay={play}
           />
-        </div>
-      ) : view === "current" ? (
-        <div className="flex-1 min-h-0 p-4">
-          <CurrentView active={view === "current"} />
         </div>
       ) : (
       <div

@@ -5,6 +5,20 @@ siblings (ndisc / ndisc.view / glmps), nplay is a local player and **not** a
 participant in the ndisc Nostr wire contract, so it tracks a single axis: this
 app's own semver, below.
 
+## Unreleased
+
+### Removed — the Current view
+
+It showed ndisc's feed notes, which ndisc, nview and the glmps sites all show
+already, and nothing in it had to do with playing music. nplay no longer
+connects to a relay.
+
+### Fixed — Now playing after a scan
+
+- The playing track kept its old number, so the panel could show another
+  album's cover, artist and year until the track changed.
+- In a queue sorted by artist or album, Next could replay the same track.
+
 ## 0.10.0 — 2026-12-29
 
 ### Added — a disc and a star for the tracks of a mix

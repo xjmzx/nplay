@@ -45,8 +45,6 @@ covers read via `lofty`.
   `bpm.json` store. nplay detects none itself.
 - **Library health** — flags unplayable / undecodable formats with an
   acknowledge action (`library_health`).
-- **Current** — a read view of the suite's Nostr `feed.v1` stream
-  (`CurrentView`, `useFeed`).
 - **Theming** — three-way switch (fizx → upleb → mono).
 
 ### Planned
