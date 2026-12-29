@@ -37,6 +37,12 @@ app's own semver, below.
 - In a narrow window the scan progress text shortens. The scan button's tooltip
   has it in full, and the button turns the warning colour if a scan failed.
 
+### Changed — fewer offers under a video
+
+- A video no longer offers to add lyrics, and offers a tracklist only from 20
+  minutes, for a filmed mix. A lyrics or tracklist file that is already there
+  still shows.
+
 ### Removed — the Current view
 
 It showed ndisc's feed notes, which ndisc, nview and the glmps sites all show

@@ -274,6 +274,10 @@ function usePersistedBool(key: string, def = false) {
 const NO_MARKS: CueMark[] = [];
 const NO_HINTS: number[] = [];
 
+// A video this long is a film or a mix, so a tracklist is worth offering. A
+// music video is one track, and gets neither that nor the offer of lyrics.
+const LONG_VIDEO_S = 20 * 60;
+
 export default function App() {
   const [musicRoot, setRoot] = useState("");
   const [appVersion, setAppVersion] = useState<string | null>(null);
@@ -1884,8 +1888,12 @@ export default function App() {
               elRef={videoElRef}
               bpm={bpm}
               compact={npShown && lyricsOpen}
-              onAddLyrics={current && !hasSheet ? startLyricsEdit : undefined}
-              onAddTracklist={current && !ndj && !sheetEdit ? startNdjEdit : undefined}
+              onAddLyrics={current && !current.isVideo && !hasSheet ? startLyricsEdit : undefined}
+              onAddTracklist={
+                current && !ndj && !sheetEdit && (!current.isVideo || duration >= LONG_VIDEO_S)
+                  ? startNdjEdit
+                  : undefined
+              }
             />
           </Section>
           {/* Lyrics appear only for a track that has a sidecar file (or while
