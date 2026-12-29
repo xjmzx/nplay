@@ -181,6 +181,17 @@ async function resolveEntries(
   return entries.map((e, i) => byPath.get(e.path) ?? synthTrack(e, i));
 }
 
+function albumsById(albums: Album[]): Map<number, Album> {
+  return new Map(albums.map((a) => [a.id, a]));
+}
+
+/** The playing track after a scan, which numbers tracks and albums afresh: `row`
+ *  is what its path resolves to now. If the library no longer has it, it plays
+ *  on as it was, less its old ids, which may be another track's by now. */
+function relinkPlaying(cur: Track, row: Track): Track {
+  return row.id >= 0 ? row : { ...cur, id: row.id, albumId: row.albumId };
+}
+
 /** Comparator for a playlist sort view. Album metadata (artist, album,
  *  disc/track no) is resolved through albumById; ties fall through to a
  *  disc/track/title order so an album sort reads in play order. */
@@ -388,6 +399,9 @@ export default function App() {
   // are the up-next cursor that prev/next/auto-advance walk once it ends.
   const [nowPlaying, setNowPlaying] = useState<Track | null>(null);
   const current = nowPlaying;
+  // For a scan, which outlives the render it was started from.
+  const nowPlayingRef = useRef<Track | null>(null);
+  nowPlayingRef.current = nowPlaying;
   // Picture-playable video = an mp4/m4v container (h264/aac/ac3 all play via
   // WebKit2GTK+libav over the loopback server); these route to the <video>
   // element. Other containers (mkv/avi/mpg/…) stay rodio audio-only until a
@@ -395,11 +409,7 @@ export default function App() {
   const currentIsPlayableVideo =
     !!current?.isVideo && /\.(mp4|m4v)$/i.test(current.path);
 
-  const albumById = useMemo(() => {
-    const m = new Map<number, Album>();
-    for (const a of albums) m.set(a.id, a);
-    return m;
-  }, [albums]);
+  const albumById = useMemo(() => albumsById(albums), [albums]);
   const currentAlbum = current ? albumById.get(current.albumId) ?? null : null;
 
   // The played + displayed queue: the manual order seen through the active
@@ -579,7 +589,7 @@ export default function App() {
   }, [current?.path]);
 
   // --- data loading ---------------------------------------------------------
-  async function refreshAlbums() {
+  async function refreshAlbums(): Promise<Album[]> {
     setLoadingAlbums(true);
     try {
       // Re-join ndisc's catalogue before listing, so labels are current on every
@@ -588,7 +598,13 @@ export default function App() {
       setLoadPhase("syncing labels…");
       await refreshCatalogue().catch(() => 0);
       setLoadPhase("loading library…");
-      setAlbums(await listAlbums());
+      const list = await listAlbums();
+      // The playing track is looked up again by path and set together with the
+      // new albums, so it never shows the album that now has its old id.
+      const playing = nowPlayingRef.current;
+      const row = playing && (await resolveEntries([playing]).catch(() => []))[0];
+      setAlbums(list);
+      if (row) setNowPlaying((cur) => (cur?.path === row.path ? relinkPlaying(cur, row) : cur));
       librarySources()
         .then(setSources)
         .catch(() => setSources([]));
@@ -601,6 +617,7 @@ export default function App() {
       listLabels()
         .then(setLabels)
         .catch(() => setLabels([]));
+      return list;
     } finally {
       setLoadingAlbums(false);
     }
@@ -626,7 +643,7 @@ export default function App() {
     setProgress({ phase: "walk", done: 0, total: 0, path: "" });
     try {
       await scanLibrary();
-      await refreshAlbums();
+      const byId = albumsById(await refreshAlbums());
       // Re-resolve the queue against the rebuilt index: entries whose files
       // vanished fall back to synthesized tracks (negative id → shown muted +
       // swept by the broom), and any that reappeared re-link to real tracks.
@@ -642,10 +659,17 @@ export default function App() {
         setManualOrder(reresolved);
         // Keep the up-next cursor on the playing track across the rebuild
         // (matched by path — ids may be reassigned), through the active sort
-        // view. nowPlaying is left as-is so the track is never interrupted.
-        if (nowPlaying) {
-          const view = derivePlaylistView(reresolved, sortKey, albumById).tracks;
-          setIndex(view.findIndex((t) => t.path === nowPlaying.path));
+        // view. Read now, not when the scan began: it may have moved on, to a
+        // row that still had its old ids. Playback follows the path, so taking
+        // the row's new ids does not interrupt it.
+        const playing = nowPlayingRef.current;
+        if (playing) {
+          const view = derivePlaylistView(reresolved, sortKey, byId).tracks;
+          const at = view.findIndex((t) => t.path === playing.path);
+          setIndex(at);
+          if (at >= 0) {
+            setNowPlaying((cur) => (cur?.path === view[at].path ? relinkPlaying(cur, view[at]) : cur));
+          }
         }
       }
       // The scan can finish in a second or two; hold a full "done" bar briefly
@@ -742,7 +766,7 @@ export default function App() {
     if (next === null) {
       setIsPlaying(false);
       audioStop().catch(() => {});
-    } else if (nowPlaying && playlist[next]?.id === nowPlaying.id) {
+    } else if (nowPlaying && playlist[next]?.path === nowPlaying.path) {
       // Wrapping to the same track (repeat-all over a single entry).
       restartCurrent();
     } else {
@@ -1074,7 +1098,7 @@ export default function App() {
     else if (pos > 0) p = seq[pos - 1];
     else if (repeat === "all") p = seq[seq.length - 1];
     if (p === null) restart();
-    else if (nowPlaying && playlist[p]?.id === nowPlaying.id) restart();
+    else if (nowPlaying && playlist[p]?.path === nowPlaying.path) restart();
     else {
       setIndex(p);
       setNowPlaying(playlist[p]);
@@ -1136,7 +1160,8 @@ export default function App() {
 
   // Start playback whenever the current track changes (videos included —
   // Rust extracts their audio; the first play of a video transcodes, so it
-  // may take a second or two to start).
+  // may take a second or two to start). Keyed on the path: a scan gives the
+  // playing track a new id, and that must not start it again.
   useEffect(() => {
     if (!current) return;
     setCurrentTime(0);
@@ -1154,7 +1179,7 @@ export default function App() {
     audioPlay(current.path).catch((e) => console.error("play failed", e));
     audioSetVolume(volume).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [current?.id]);
+  }, [current?.path]);
 
   // Poll the backend for position / finished while a track is loaded.
   useEffect(() => {
@@ -1208,7 +1233,7 @@ export default function App() {
       clearInterval(id);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [current?.id]);
+  }, [current?.path]);
 
   // Next is meaningful unless we're on the last track with no wrap (sequential,
   // repeat off); shuffle/repeat-all always have somewhere to go.
