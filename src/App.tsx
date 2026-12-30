@@ -338,7 +338,7 @@ export default function App() {
   // Library sources (roots.json). One library, with a filter by source; the
   // control shows only when there is more than one.
   const [sources, setSources] = useState<LibrarySource[]>([]);
-  // ndisc's own collections (catalogue.json), each a button after the folders.
+  // ndisc's own collections (catalogue.json), each a button.
   const [collections, setCollections] = useState<LibraryCollection[]>([]);
   // Set when playback stopped because a track's collection went away (its
   // drive ejected): the name, shown beside the collection pills.

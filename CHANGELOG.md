@@ -5,6 +5,27 @@ siblings (ndisc / ndisc.view / glmps), nplay is a local player and **not** a
 participant in the ndisc Nostr wire contract, so it tracks a single axis: this
 app's own semver, below.
 
+## Unreleased
+
+### Changed — one button per collection
+
+- A library folder no longer has a button beside ndisc's collections, where the
+  two were near copies of each other. It keeps one only if none of its albums
+  are in a collection, or when ndisc shares no collections.
+- A collection's button turns the warning colour when most of its albums are in
+  a folder that isn't there, such as an ejected drive.
+- nplay draws the name shown on hover itself. The system tooltip was not
+  appearing on macOS.
+
+### Fixed
+
+- **Dead rows in the Collection list.** An artist spelled with different
+  capitals on different albums made several rows, and switching collection left
+  copies that wouldn't open. It is one row now, under the usual spelling.
+- **Albums with accented names missing their collection, label and cover mark.**
+  ndisc and nplay can hold the same folder name encoded differently, or in
+  different case. Both now match.
+
 ## 0.11.0 — 2026-12-30
 
 ### Added — ndisc's collections

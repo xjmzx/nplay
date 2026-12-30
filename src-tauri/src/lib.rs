@@ -492,6 +492,40 @@ fn catalogue_path() -> Result<PathBuf, String> {
     Ok(suite_shared_dir()?.join("catalogue.json"))
 }
 
+/// A folder path as compared when the exact one isn't there: macOS can hand the
+/// same accented name back composed or decomposed, and its disks ignore case, so
+/// ndisc and nplay may hold two spellings of one folder.
+fn loose_dir(dir: &str) -> String {
+    dir.nfc().collect::<String>().to_lowercase()
+}
+
+/// For each of ndisc's folders, the `albums.dir` it means. An exact match always
+/// wins. A loose one counts only when a single album fits and no other release
+/// names that album exactly: on Linux two folders can differ by case alone.
+fn match_dirs(conn: &Connection, wanted: &[&str]) -> Result<Vec<Option<String>>, String> {
+    let mut stmt = conn.prepare("SELECT dir FROM albums").map_err(|e| e.to_string())?;
+    let dirs = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .and_then(|rows| rows.collect::<Result<HashSet<_>, _>>())
+        .map_err(|e| e.to_string())?;
+    let named: HashSet<&str> = wanted.iter().copied().collect();
+    // None = more than one album fits.
+    let mut loose: HashMap<String, Option<&String>> = HashMap::new();
+    for d in dirs.iter().filter(|d| !named.contains(d.as_str())) {
+        loose
+            .entry(loose_dir(d))
+            .and_modify(|one| *one = None)
+            .or_insert(Some(d));
+    }
+    Ok(wanted
+        .iter()
+        .map(|w| match dirs.get(*w) {
+            Some(d) => Some(d.clone()),
+            None => loose.get(&loose_dir(w)).copied().flatten().cloned(),
+        })
+        .collect())
+}
+
 /// Join ndisc's catalogue onto our albums by folder. Returns how many albums
 /// matched. A missing manifest is not an error — the columns just stay null and
 /// the label filter is simply empty.
@@ -515,14 +549,17 @@ fn apply_catalogue_json(conn: &Connection, raw: &str) -> Result<usize, String> {
         .map_err(|e| e.to_string())?;
     let mut matched = 0usize;
     {
+        let wanted: Vec<&str> = manifest.releases.iter().map(|r| r.dir.as_str()).collect();
+        let dirs = match_dirs(&tx, &wanted)?;
         let mut stmt = tx
             .prepare("UPDATE albums SET label = ?1, catalog = ?2, collections = ?3 WHERE dir = ?4")
             .map_err(|e| e.to_string())?;
-        for r in &manifest.releases {
+        for (r, dir) in manifest.releases.iter().zip(dirs) {
+            let Some(dir) = dir else { continue };
             let held = (!r.collections.is_empty())
                 .then(|| serde_json::to_string(&r.collections).unwrap_or_default());
             matched += stmt
-                .execute(params![r.label, r.catalog, held, r.dir])
+                .execute(params![r.label, r.catalog, held, dir])
                 .map_err(|e| e.to_string())?;
         }
     }
@@ -569,13 +606,18 @@ fn apply_cover_marks(conn: &Connection) -> Result<usize, String> {
         .map_err(|e| e.to_string())?;
     let mut matched = 0usize;
     {
+        let marks: Vec<(&serde_json::Value, &str)> = file
+            .releases
+            .iter()
+            .filter_map(|m| Some((m, m.get("dir")?.as_str()?)))
+            .collect();
+        let wanted: Vec<&str> = marks.iter().map(|(_, dir)| *dir).collect();
+        let dirs = match_dirs(&tx, &wanted)?;
         let mut stmt = tx
             .prepare("UPDATE albums SET mark = ?1 WHERE dir = ?2")
             .map_err(|e| e.to_string())?;
-        for m in &file.releases {
-            let Some(dir) = m.get("dir").and_then(|d| d.as_str()) else {
-                continue;
-            };
+        for ((m, _), dir) in marks.iter().zip(dirs) {
+            let Some(dir) = dir else { continue };
             matched += stmt
                 .execute(params![m.to_string(), dir])
                 .map_err(|e| e.to_string())?;
@@ -3091,6 +3133,42 @@ mod collection_tests {
         apply_catalogue_json(&c, r#"{"collections":[],"releases":[]}"#).unwrap();
         assert_eq!(held(&c, "/m/B12/MOA055"), None);
         assert!(collections_from(&c).is_empty());
+    }
+
+    #[test]
+    fn a_folder_spelled_another_way_still_joins() {
+        let c = db();
+        // ndisc's name decomposed (o + U+0308), ours composed; and a case change.
+        c.execute_batch(
+            "INSERT INTO albums (artist, album, dir) VALUES
+               ('Bj\u{f6}rk', 'Homogenic', '/m/Bj\u{f6}rk/Homogenic'), ('N', '#6', '/m/NISEN/#6');",
+        )
+        .unwrap();
+        let json = "{\"collections\":[{\"id\":3,\"name\":\"Apple Music\"}],\"releases\":[\
+            {\"dir\":\"/m/Bjo\u{308}rk/Homogenic\",\"collections\":[3]},\
+            {\"dir\":\"/m/Nisen/#6\",\"collections\":[3]}]}";
+        assert_eq!(apply_catalogue_json(&c, json).unwrap(), 2);
+        assert_eq!(held(&c, "/m/Bj\u{f6}rk/Homogenic").as_deref(), Some("[3]"));
+        assert_eq!(held(&c, "/m/NISEN/#6").as_deref(), Some("[3]"));
+    }
+
+    #[test]
+    fn folders_that_differ_only_by_case_are_not_mixed_up() {
+        let c = db();
+        c.execute_batch(
+            "INSERT INTO albums (artist, album, dir) VALUES
+               ('X', 'Y', '/m/X/Y'), ('x', 'y', '/m/x/y'), ('a', 'b', '/m/a/b');",
+        )
+        .unwrap();
+        let json = r#"{"releases":[{"dir":"/m/X/y","collections":[1]},
+            {"dir":"/m/A/B","collections":[2]},{"dir":"/m/a/B","collections":[3]}]}"#;
+        // /m/X/y fits two albums, so neither. /m/A/B is exact, and /m/a/b is
+        // left for the other spelling.
+        assert_eq!(apply_catalogue_json(&c, json).unwrap(), 2);
+        assert_eq!(held(&c, "/m/X/Y"), None);
+        assert_eq!(held(&c, "/m/x/y"), None);
+        assert_eq!(held(&c, "/m/A/B").as_deref(), Some("[2]"));
+        assert_eq!(held(&c, "/m/a/b").as_deref(), Some("[3]"));
     }
 
     #[test]

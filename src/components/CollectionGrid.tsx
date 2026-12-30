@@ -10,7 +10,8 @@ const CELL = "w-6 min-[1280px]:w-8 h-3.5";
 
 // The header's collections: a 2×5 grid as tall as a button. Outline = empty
 // slot, dim = out of view, bright = in view. Click one to show only it; click
-// it again for all. Names on hover. Past ten, the first slot becomes a chevron
+// it again for all. The name shows below on hover, drawn here because the
+// system tooltip was not appearing on macOS. Past ten, the first slot becomes a chevron
 // that drops the rest in rows below, until it or a collection is clicked.
 export function CollectionGrid({
   buttons,
@@ -24,6 +25,7 @@ export function CollectionGrid({
 }) {
   const [opened, setOpened] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const [hovered, setHovered] = useState<string | null>(null);
   const close = useCallback(() => setOpened(false), []);
 
   const overflow = buttons.length > SLOTS;
@@ -32,6 +34,7 @@ export function CollectionGrid({
   const open = opened && overflow;
   const chosenBelow = rest.find((b) => b.key === value);
   useDismiss(open, wrapRef, close);
+  const tip = buttons.find((b) => b.key === hovered);
 
   const cell = (b: CollectionButton) => {
     const selected = value === b.key;
@@ -45,9 +48,10 @@ export function CollectionGrid({
         }}
         aria-pressed={selected}
         aria-label={`Collection ${b.name}`}
-        title={`${b.title}${
-          b.exists ? "" : " (not found or not readable — a drive not mounted, or the app not allowed to read it?)"
-        }${selected ? "\nClick to show every collection" : ""}`}
+        onPointerEnter={() => setHovered(b.key)}
+        onPointerLeave={() => setHovered(null)}
+        onFocus={(e) => e.currentTarget.matches(":focus-visible") && setHovered(b.key)}
+        onBlur={() => setHovered(null)}
         className={cn(
           CELL,
           "transition-colors",
@@ -94,15 +98,29 @@ export function CollectionGrid({
         {shown.map(cell)}
         {blanks(overflow ? 0 : SLOTS - shown.length)}
       </div>
-      {open && (
-        <div
-          className="absolute -left-2 top-full z-40 grid grid-cols-5 gap-1 w-max px-2 pt-1 pb-2
-                     rounded-b-lg bg-panel shadow-xl"
-        >
-          {rest.map(cell)}
-          {blanks((COLUMNS - (rest.length % COLUMNS)) % COLUMNS)}
-        </div>
-      )}
+      <div className="absolute -left-2 top-full z-40 w-max flex flex-col items-start pointer-events-none">
+        {open && (
+          <div className="grid grid-cols-5 gap-1 px-2 pt-1 pb-2 rounded-b-lg bg-panel shadow-xl pointer-events-auto">
+            {rest.map(cell)}
+            {blanks((COLUMNS - (rest.length % COLUMNS)) % COLUMNS)}
+          </div>
+        )}
+        {tip && (
+          <div
+            role="tooltip"
+            className="mt-2 max-w-[24rem] px-2.5 py-1.5 rounded border border-surface/70 bg-panel shadow-xl
+                       text-xs text-fg whitespace-pre-line break-words"
+          >
+            {tip.title}
+            {!tip.exists && (
+              <span className="block text-warn">
+                Not found or not readable: a drive not mounted, or the app not allowed to read it?
+              </span>
+            )}
+            {value === tip.key && <span className="block text-muted">Click to show every collection</span>}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

@@ -77,8 +77,21 @@ interface LibraryTreeProps {
 }
 
 interface ArtistGroup {
+  /** The artist however it is capitalised: one row per key, so it is also the
+   *  React key. Two rows with one key leave dead copies behind. */
+  key: string;
+  /** The spelling most of the albums use. */
   artist: string;
   albums: Album[];
+}
+
+/** The artist name most of these albums carry; the first of equals. */
+function usualSpelling(albums: Album[]): string {
+  const uses = new Map<string, number>();
+  for (const a of albums) uses.set(a.artist, (uses.get(a.artist) ?? 0) + 1);
+  let best = albums[0].artist;
+  for (const [name, n] of uses) if (n > uses.get(best)!) best = name;
+  return best;
 }
 
 /** First release year the "Last year" filter keeps: last calendar year. */
@@ -112,14 +125,18 @@ function LibraryTreeImpl({
       ? byVideo.filter((a) => a.year !== null && a.year >= since)
       : byVideo;
     const out: ArtistGroup[] = [];
-    let last: ArtistGroup | null = null;
+    const byKey = new Map<string, ArtistGroup>();
     for (const a of source) {
-      if (!last || last.artist !== a.artist) {
-        last = { artist: a.artist, albums: [] };
-        out.push(last);
+      const key = searchKey(a.artist);
+      let g = byKey.get(key);
+      if (!g) {
+        g = { key, artist: a.artist, albums: [] };
+        byKey.set(key, g);
+        out.push(g);
       }
-      last.albums.push(a);
+      g.albums.push(a);
     }
+    for (const g of out) g.artist = usualSpelling(g.albums);
 
     const byAlbum = (x: Album, y: Album) =>
       x.album.toLowerCase().localeCompare(y.album.toLowerCase());
@@ -140,7 +157,7 @@ function LibraryTreeImpl({
       .map((g) => {
         if (matches(g.artist, f)) return g;
         const albums = g.albums.filter((al) => matches(al.album, f));
-        return albums.length ? { artist: g.artist, albums } : null;
+        return albums.length ? { ...g, albums } : null;
       })
       .filter((g): g is ArtistGroup => g !== null);
   }, [albums, sort, filter, videoOnly, labelFilter, recentOnly]);
@@ -155,10 +172,10 @@ function LibraryTreeImpl({
   const [trackCache, setTrackCache] = useState<Record<number, Track[]>>({});
   const [loading, setLoading] = useState<Set<number>>(new Set());
 
-  function toggleArtist(name: string) {
+  function toggleArtist(key: string) {
     setOpenArtists((prev) => {
       const next = new Set(prev);
-      next.has(name) ? next.delete(name) : next.add(name);
+      next.has(key) ? next.delete(key) : next.add(key);
       return next;
     });
   }
@@ -225,11 +242,11 @@ function LibraryTreeImpl({
     <div className="text-sm flex flex-col min-h-full">
       {groups.map((g) => {
         // While filtering, show matching groups expanded so hits are visible.
-        const artistOpen = filtering || openArtists.has(g.artist);
+        const artistOpen = filtering || openArtists.has(g.key);
         return (
-          <div key={g.artist}>
+          <div key={g.key}>
             <button
-              onClick={() => toggleArtist(g.artist)}
+              onClick={() => toggleArtist(g.key)}
               className="group/row w-full flex items-center gap-1.5 py-0.5 text-left"
             >
               {artistOpen ? (
