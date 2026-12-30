@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Pencil, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Film, ListPlus, Pencil, Search } from "lucide-react";
 import { cn } from "../lib/cn";
 import { matches, searchKey } from "../lib/search";
 import { formatTime } from "../lib/format";
@@ -81,6 +81,7 @@ export function TableView({
   albumIds = null,
   currentTrackId,
   onPlay,
+  onAddToPlaylist,
 }: {
   /** Bump to reload after a scan. */
   reloadKey: number;
@@ -89,12 +90,22 @@ export function TableView({
   currentTrackId: number | null;
   /** Play the (sorted) list starting at the double-clicked row. */
   onPlay: (tracks: Track[], startIndex: number) => void;
+  /** Append the listed tracks, in the order shown. */
+  onAddToPlaylist: (tracks: Track[]) => void;
 }) {
   const [rows, setRows] = useState<FlatTrack[]>([]);
   const [loading, setLoading] = useState(true);
   const [sortKey, setSortKey] = useState<SortKey>("artist");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
   const [filter, setFilter] = useState("");
+  const [videoOnly, setVideoOnly] = useState(false);
+  // How many were just added, shown on the button for a moment.
+  const [added, setAdded] = useState<number | null>(null);
+  useEffect(() => {
+    if (added === null) return;
+    const t = window.setTimeout(() => setAdded(null), 2000);
+    return () => window.clearTimeout(t);
+  }, [added]);
 
   useEffect(() => {
     let cancelled = false;
@@ -108,16 +119,20 @@ export function TableView({
     };
   }, [reloadKey]);
 
-  // Substring filter over artist / album / title, applied before sort.
+  // The chosen collection, videos only, then a substring filter over artist /
+  // album / title. All applied before sort.
   const filtered = useMemo(() => {
     const q = searchKey(filter.trim());
-    const chosen = albumIds ? rows.filter((t) => albumIds.has(t.albumId)) : rows;
+    const chosen =
+      albumIds || videoOnly
+        ? rows.filter((t) => (!albumIds || albumIds.has(t.albumId)) && (!videoOnly || t.isVideo))
+        : rows;
     if (!q) return chosen;
     return chosen.filter(
       (t) =>
         matches(t.title, q) || matches(t.artist, q) || matches(t.album, q),
     );
-  }, [rows, filter, albumIds]);
+  }, [rows, filter, albumIds, videoOnly]);
 
   const sorted = useMemo(() => {
     const numeric = !!COLUMNS.find((c) => c.key === sortKey)?.numeric || sortKey === "playable";
@@ -177,6 +192,37 @@ export function TableView({
               ? `${sorted.length} of ${rows.length} tracks`
               : `${rows.length} tracks`}
         </span>
+        <button
+          type="button"
+          onClick={() => setVideoOnly((v) => !v)}
+          title={videoOnly ? "Show every track" : "Show only videos"}
+          aria-pressed={videoOnly}
+          className={cn(
+            "flex items-center gap-1 px-2 py-1 text-[11px] shrink-0 transition-colors",
+            videoOnly ? "bg-accent/20 text-accent" : "bg-surface/60 text-muted hover:text-fg/80",
+          )}
+        >
+          <Film size={12} /> Videos
+        </button>
+        {/* Off for the whole library: that is thousands of rows on one click. */}
+        <button
+          type="button"
+          onClick={() => {
+            onAddToPlaylist(sorted);
+            setAdded(sorted.length);
+          }}
+          disabled={loading || !sorted.length || sorted.length === rows.length || added !== null}
+          title={
+            sorted.length === rows.length
+              ? "Choose a collection, Videos or a filter first"
+              : `Add these ${sorted.length.toLocaleString()} to the playlist, in this order`
+          }
+          className="flex items-center gap-1 px-2 py-1 text-[11px] shrink-0 bg-surface/60 text-muted
+                     hover:text-fg/80 transition-colors disabled:opacity-50 disabled:hover:text-muted"
+        >
+          {added !== null ? <Check size={12} /> : <ListPlus size={12} />}
+          {added !== null ? `Added ${added.toLocaleString()}` : "Add all to playlist"}
+        </button>
         <span className="text-muted/60 shrink-0">double-click a row to play</span>
         <div className="relative ml-auto w-56">
           <Search
@@ -233,7 +279,7 @@ export function TableView({
           <div className="px-4 py-6 text-sm text-muted">loading…</div>
         ) : total === 0 ? (
           <div className="px-4 py-6 text-sm text-muted">
-            No tracks — scan a library to get started.
+            {rows.length ? "No tracks match." : "No tracks — scan a library to get started."}
           </div>
         ) : (
           <>

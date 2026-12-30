@@ -1699,6 +1699,7 @@ export default function App() {
             albumIds={shownAlbumIds}
             currentTrackId={current?.id ?? null}
             onPlay={play}
+            onAddToPlaylist={addToPlaylist}
           />
         </div>
       ) : (

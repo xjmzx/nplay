@@ -206,13 +206,19 @@ function LibraryTreeImpl({
     });
   }
 
-  async function playAlbum(albumId: number, startIndex = 0) {
+  // An album's tracks as listed: with Video on, only its videos.
+  async function listedTracks(albumId: number) {
     const rows = await ensureTracks(albumId);
+    return videoOnly ? rows.filter((t) => t.isVideo) : rows;
+  }
+
+  async function playAlbum(albumId: number, startIndex = 0) {
+    const rows = await listedTracks(albumId);
     if (rows.length) onPlay(rows, startIndex);
   }
 
   async function addAlbum(albumId: number) {
-    const rows = await ensureTracks(albumId);
+    const rows = await listedTracks(albumId);
     if (rows.length) onAddToPlaylist(rows);
   }
 
@@ -318,14 +324,14 @@ function LibraryTreeImpl({
                             album bar rather than floating bare. */}
                         <button
                           onClick={() => playAlbum(al.id, 0)}
-                          title="Play album"
+                          title={videoOnly ? "Play its videos" : "Play album"}
                           className="shrink-0 px-1.5 py-1 bg-digital/10 group-hover:bg-digital/25 text-muted/60 hover:text-accent transition-colors"
                         >
                           <Play size={13} />
                         </button>
                         <button
                           onClick={() => addAlbum(al.id)}
-                          title="Add album to playlist"
+                          title={videoOnly ? "Add its videos to playlist" : "Add album to playlist"}
                           className="shrink-0 px-1.5 py-1 bg-digital/10 group-hover:bg-digital/25 text-muted/60 hover:text-accent transition-colors"
                         >
                           <Plus size={13} />

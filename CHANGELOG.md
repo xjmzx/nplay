@@ -7,6 +7,15 @@ app's own semver, below.
 
 ## Unreleased
 
+### Added — a playlist of videos
+
+- **Videos** in the track table lists only videos, across every album or in the
+  chosen collection.
+- **Add all to playlist**, beside it, adds what the table lists, in the order
+  shown. It is off while the whole library is listed.
+- With Video on in the Collection list, playing or adding an album takes only
+  its videos.
+
 ### Changed — one button per collection
 
 - A library folder no longer has a button beside ndisc's collections, where the
