@@ -5,6 +5,16 @@ siblings (ndisc / ndisc.view / glmps), nplay is a local player and **not** a
 participant in the ndisc Nostr wire contract, so it tracks a single axis: this
 app's own semver, below.
 
+## Unreleased
+
+### Removed
+
+- **Editing a title or track number in the track table.** The table is now
+  read-only, and a double-click on those two columns plays the track, as it
+  always did on the others. Saving an edit to a FLAC also altered other tags
+  (`TOTALTRACKS` became `TRACKTOTAL`, `ORGANIZATION` became `LABEL`, an `ENCODER`
+  was added). In the suite, ndisc is the app that writes tags.
+
 ## 0.13.0 — 2027-01-01
 
 ### Added

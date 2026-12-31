@@ -23,8 +23,8 @@ covers read via `lofty`.
 
 - **Library index** — scan a music root (default `/data/music`) into a
   local SQLite cache: artist/album/title/year/track-no, duration, codec,
-  and a folder or embedded cover per album. Inline tag edits are written
-  back to disk via `lofty` (`set_track_field`).
+  and a folder or embedded cover per album. nplay reads tags and
+  never writes them.
 - **Two browse views** — an Artist → Album → Track **collection tree**
   (lazy-loaded per album) and a flat, sortable/virtualised **table view**
   (`list_all_tracks`).

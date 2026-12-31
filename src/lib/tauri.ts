@@ -218,17 +218,6 @@ export function listAllTracks(): Promise<FlatTrack[]> {
   return invoke("list_all_tracks");
 }
 
-/** Write one editable tag field (`title` | `trackNo`) back to a track's file
- *  and mirror it into the DB. `value` null clears it (trackNo only). */
-export function setTrackField(
-  id: number,
-  path: string,
-  field: "title" | "trackNo",
-  value: string | null,
-): Promise<void> {
-  return invoke("set_track_field", { id, path, field, value });
-}
-
 export function readTextFile(path: string): Promise<string> {
   return invoke("read_text_file", { path });
 }

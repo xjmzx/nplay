@@ -1,19 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Check, Film, ListPlus, Pencil, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Film, ListPlus, Search } from "lucide-react";
 import { cn } from "../lib/cn";
 import { matches, searchKey } from "../lib/search";
 import { formatTime } from "../lib/format";
 import {
   listAllTracks,
-  setTrackField,
   type FlatTrack,
   type Track,
 } from "../lib/tauri";
 
 // Flat, sortable, read-only view of the whole library — the hierarchically-flat
 // counterpart to the Collection tree (ndisc's BatchEditView skeleton). A track's
-// metadata comes from file tags; inline tag-editing is a planned follow-up, so
-// this first cut is read-only. Double-click a row to play from there.
+// metadata comes from file tags. nplay never writes those: in the suite ndisc
+// does (its SUITE.md, "One writer per shared file"). Double-click a row to play from there.
 
 type SortKey =
   | "artist"
@@ -30,15 +29,13 @@ interface Column {
   key: SortKey;
   label: string;
   numeric?: boolean;
-  /** Editable tag field written back to the file (title / trackNo). */
-  field?: "title" | "trackNo";
 }
 
 const COLUMNS: Column[] = [
   { key: "artist", label: "artist" },
   { key: "album", label: "album" },
-  { key: "trackNo", label: "#", numeric: true, field: "trackNo" },
-  { key: "title", label: "title", field: "title" },
+  { key: "trackNo", label: "#", numeric: true },
+  { key: "title", label: "title" },
   { key: "duration", label: "time", numeric: true },
   { key: "codec", label: "codec" },
   { key: "sampleRate", label: "kHz", numeric: true },
@@ -313,37 +310,6 @@ export function TableView({
                       />
                     );
                   }
-                  if (c.field) {
-                    const cur =
-                      c.field === "title"
-                        ? t.title
-                        : t.trackNo == null
-                          ? ""
-                          : String(t.trackNo);
-                    const field = c.field;
-                    return (
-                      <Cell
-                        key={c.key}
-                        value={cur}
-                        numeric={c.numeric}
-                        onCommit={async (next) => {
-                          await setTrackField(t.id, t.path, field, next);
-                          setRows((rs) =>
-                            rs.map((r) =>
-                              r.id === t.id
-                                ? field === "title"
-                                  ? { ...r, title: next ?? r.title }
-                                  : {
-                                      ...r,
-                                      trackNo: next == null ? null : Number(next),
-                                    }
-                                : r,
-                            ),
-                          );
-                        }}
-                      />
-                    );
-                  }
                   const raw = t[c.key as keyof FlatTrack] as
                     | string
                     | number
@@ -381,109 +347,6 @@ export function TableView({
           </>
         )}
       </div>
-    </div>
-  );
-}
-
-// Inline-editable cell: click to edit, commit on blur/Enter, revert on Escape.
-// Stops click/double-click from bubbling so editing never fires the row's
-// double-click-to-play. (Ported from ndisc's BatchEditView, trimmed.)
-function Cell({
-  value,
-  numeric,
-  onCommit,
-}: {
-  value: string;
-  numeric?: boolean;
-  onCommit: (next: string | null) => Promise<void>;
-}) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(value);
-  const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    if (!editing) setDraft(value);
-  }, [value, editing]);
-
-  async function commit() {
-    const trimmed = draft.trim();
-    const next = trimmed.length === 0 ? null : trimmed;
-    if ((value || null) === next) {
-      setEditing(false);
-      return;
-    }
-    setSaving(true);
-    try {
-      await onCommit(next);
-      setEditing(false);
-    } catch {
-      setDraft(value); // write failed — restore the prior value
-      setEditing(false);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  if (editing) {
-    return (
-      <input
-        autoFocus
-        type="text"
-        value={draft}
-        disabled={saving}
-        onClick={(e) => e.stopPropagation()}
-        onDoubleClick={(e) => e.stopPropagation()}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={commit}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-          if (e.key === "Escape") {
-            setDraft(value);
-            setEditing(false);
-          }
-        }}
-        spellCheck={false}
-        className={cn(
-          "w-full h-6 px-1.5 bg-surface text-fg outline-none border border-accent/50 text-xs disabled:opacity-50",
-          numeric && "text-right tabular-nums",
-        )}
-      />
-    );
-  }
-
-  return (
-    <div
-      onClick={(e) => e.stopPropagation()}
-      onDoubleClick={(e) => e.stopPropagation()}
-      className={cn(
-        "group h-6 flex items-center gap-1 min-w-0 border border-transparent hover:border-accent/40 hover:bg-surface/70 transition-colors",
-        numeric && "justify-end",
-      )}
-    >
-      <button
-        type="button"
-        onClick={() => setEditing(true)}
-        title={value ? value : "Set value"}
-        disabled={saving}
-        className={cn(
-          "flex-1 h-full inline-flex items-center gap-1.5 px-1.5 min-w-0 disabled:opacity-50",
-          numeric ? "justify-end" : "justify-between",
-        )}
-      >
-        <span
-          className={cn(
-            "truncate",
-            numeric && "tabular-nums",
-            value ? "text-fg/85" : "text-muted/40",
-          )}
-        >
-          {value || "—"}
-        </span>
-        <Pencil
-          size={9}
-          className="shrink-0 text-muted/30 group-hover:text-accent transition-colors"
-        />
-      </button>
     </div>
   );
 }

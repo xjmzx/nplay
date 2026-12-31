@@ -1095,8 +1095,8 @@ export default function App() {
   }
 
   // Spacebar = play/pause, app-wide — but never while typing in a field (the
-  // Collection / table filters, inline tag-edit cells). Held in a ref so the
-  // mount-once listener always calls the latest toggle.
+  // Collection / table filters). Held in a ref so the mount-once listener
+  // always calls the latest toggle.
   const toggleRef = useRef(toggle);
   toggleRef.current = toggle;
   useEffect(() => {
