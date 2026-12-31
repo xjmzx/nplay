@@ -11,6 +11,8 @@ export interface CollectionButton {
   /** The hover label. */
   title: string;
   exists: boolean;
+  /** The colour given to it in ndisc, or null. */
+  color: string | null;
 }
 
 export const collectionKey = (id: number) => `collection:${id}`;
@@ -58,6 +60,7 @@ export function collectionButtons(
       name: s.name,
       title: `${s.name} — ${count(inFolder.get(s.name) ?? 0)}\n${s.path}`,
       exists: s.exists,
+      color: null,
     }));
   const filed = collections.flatMap((c) => {
     const h = held.get(c.id);
@@ -70,6 +73,7 @@ export function collectionButtons(
         title: `${c.name} — ${count(h.total)}${missing}`,
         // One album on an ejected drive doesn't make the collection unusable.
         exists: h.gone * 2 <= h.total,
+        color: c.color,
       },
     ];
   });

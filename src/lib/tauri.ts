@@ -58,6 +58,8 @@ export async function librarySources(): Promise<LibrarySource[]> {
 export interface LibraryCollection {
   id: number;
   name: string;
+  /** `#rrggbb` chosen in ndisc, or null. */
+  color: string | null;
 }
 
 /** ndisc's collections in its own order, from its `catalogue.json`. Empty when

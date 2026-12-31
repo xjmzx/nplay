@@ -9,7 +9,8 @@ const COLUMNS = 5;
 const CELL = "w-6 min-[1280px]:w-8 h-3.5";
 
 // The header's collections: a 2×5 grid as tall as a button. Outline = empty
-// slot, dim = out of view, bright = in view. Click one to show only it; click
+// slot, dim = out of view, bright = in view, in the collection's own colour if
+// ndisc gave it one; an amber outline = its folder isn't there. Click one to show only it; click
 // it again for all. The name shows below on hover, drawn here because the
 // system tooltip was not appearing on macOS. Past ten, the first slot becomes a chevron
 // that drops the rest in rows below, until it or a collection is clicked.
@@ -54,13 +55,19 @@ export function CollectionGrid({
         onBlur={() => setHovered(null)}
         className={cn(
           CELL,
-          "transition-colors",
+          "transition",
+          // An outline, not a fill: a collection may itself be amber.
           !b.exists
-            ? "bg-warn/60 hover:bg-warn"
-            : !value || selected
-              ? "bg-fg hover:bg-fg/80"
-              : "bg-fg/25 hover:bg-fg/50",
+            ? "border-2 border-warn/70 hover:border-warn"
+            : b.color
+              ? !value || selected
+                ? "hover:opacity-80"
+                : "opacity-35 hover:opacity-60"
+              : !value || selected
+                ? "bg-fg hover:bg-fg/80"
+                : "bg-fg/25 hover:bg-fg/50",
         )}
+        style={b.exists && b.color ? { backgroundColor: b.color } : undefined}
       />
     );
   };

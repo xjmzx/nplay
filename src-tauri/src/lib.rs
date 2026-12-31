@@ -469,6 +469,9 @@ struct CatalogueRelease {
 struct LibraryCollection {
     id: i64,
     name: String,
+    /// `#rrggbb`. Absent when it has none, or from an older ndisc.
+    #[serde(default)]
+    color: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -3121,13 +3124,15 @@ mod collection_tests {
     #[test]
     fn collections_join_by_folder_and_are_replaced_whole() {
         let c = db();
-        let full = r#"{"collections":[{"id":2,"name":"Apple Music"},{"id":8,"name":"Móatún 7"}],
-            "releases":[{"dir":"/m/B12/MOA055","collections":[2,8]},{"dir":"/m/A/B"}]}"#;
+        let full = r##"{"collections":[{"id":2,"name":"Apple Music","color":"#fa2d48"},{"id":8,"name":"Móatún 7"}],
+            "releases":[{"dir":"/m/B12/MOA055","collections":[2,8]},{"dir":"/m/A/B"}]}"##;
         assert_eq!(apply_catalogue_json(&c, full).unwrap(), 2);
         assert_eq!(held(&c, "/m/B12/MOA055").as_deref(), Some("[2,8]"));
         assert_eq!(held(&c, "/m/A/B"), None);
         let names: Vec<String> = collections_from(&c).into_iter().map(|x| x.name).collect();
         assert_eq!(names, ["Apple Music", "Móatún 7"]);
+        let colors: Vec<_> = collections_from(&c).into_iter().map(|x| x.color).collect();
+        assert_eq!(colors, [Some("#fa2d48".to_string()), None]);
 
         // Taken out of everything, and the release gone from ndisc.
         apply_catalogue_json(&c, r#"{"collections":[],"releases":[]}"#).unwrap();

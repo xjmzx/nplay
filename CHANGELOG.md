@@ -5,6 +5,18 @@ siblings (ndisc / ndisc.view / glmps), nplay is a local player and **not** a
 participant in the ndisc Nostr wire contract, so it tracks a single axis: this
 app's own semver, below.
 
+## 0.13.0 — 2027-01-01
+
+### Added
+
+- A collection's button takes the colour given to it in ndisc (0.23.0 or later),
+  dimmed when it is out of view. One without a colour looks as before.
+
+### Changed
+
+- A collection whose folder isn't there is now an amber outline, not an amber
+  button, since a collection can itself be amber.
+
 ## 0.12.0 — 2026-12-30
 
 ### Added — a playlist of videos
