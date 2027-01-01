@@ -5,6 +5,15 @@ siblings (ndisc / ndisc.view / glmps), nplay is a local player and **not** a
 participant in the ndisc Nostr wire contract, so it tracks a single axis: this
 app's own semver, below.
 
+## 0.15.1 — 2027-01-01
+
+### Changed
+
+- **Saving a playlist offers the file it was opened from**, or last saved to, so
+  it can simply be overwritten. Kept between launches. Clearing the list, or
+  playing something else in its place, goes back to `nplay.xspf`. The file also
+  gets its name as the playlist's title.
+
 ## 0.15.0 — 2027-01-01
 
 ### Added

@@ -46,7 +46,7 @@ function esc(s: string): string {
     .replace(/>/g, "&gt;");
 }
 
-export function buildXspf(items: TrackEntry[]): string {
+export function buildXspf(items: TrackEntry[], name: string): string {
   const tracks = items
     .map((it) => {
       // Bare percent-encoded absolute path, matching Strawberry's style
@@ -66,6 +66,7 @@ export function buildXspf(items: TrackEntry[]): string {
   return (
     `<?xml version="1.0" encoding="UTF-8"?>\n` +
     `<playlist version="1" xmlns="http://xspf.org/ns/0/">\n` +
+    `  <title>${esc(name)}</title>\n` +
     `  <trackList>\n${tracks}\n  </trackList>\n</playlist>\n`
   );
 }

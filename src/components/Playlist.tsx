@@ -51,6 +51,8 @@ interface PlaylistProps {
   onLoad: () => void;
   /** Export the playlist as an .xspf. */
   onSave: () => void;
+  /** The file the list was opened from or saved to, which Save offers. */
+  fileName: string | null;
   /** Drop tracks that can't play from the library — undecodable format or
    *  no longer in the collection (file moved/removed). */
   onRemoveUnavailable: () => void;
@@ -79,6 +81,7 @@ function PlaylistImpl({
   onClear,
   onLoad,
   onSave,
+  fileName,
   onRemoveUnavailable,
   onRemoveDuplicates,
   onReorder,
@@ -229,7 +232,7 @@ function PlaylistImpl({
         <button
           onClick={onSave}
           disabled={!tracks.length}
-          title="Save as .xspf"
+          title={fileName ? `Save "${fileName}", or under another name` : "Save as .xspf"}
           className="text-muted hover:text-accent disabled:opacity-40 transition-colors"
         >
           <Save size={14} />

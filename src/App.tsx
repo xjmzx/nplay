@@ -126,6 +126,7 @@ function loadTheme(): Theme {
 }
 const PLAYLIST_KEY = "nplay.playlist";
 const PLAYLIST_OLD_KEY = "nplay.playlist.paths";
+const PLAYLIST_FILE_KEY = "nplay.playlist.file";
 const PLAYLIST_SORT_KEY = "nplay.playlist.sort";
 const REPEAT_KEY = "nplay.repeat";
 const SHUFFLE_KEY = "nplay.shuffle";
@@ -156,6 +157,11 @@ function makeShuffleOrder(len: number, first: number): number[] {
 function toEntry(t: Track): TrackEntry {
   const { path, title, artist, album, trackNo, discNo, duration } = t;
   return { path, title, artist, album, trackNo, discNo, duration };
+}
+
+/** A playlist file's name, without its folder and ending. */
+function playlistName(path: string): string {
+  return (path.split(/[/\\]/).pop() ?? path).replace(/\.xspf$/i, "");
 }
 
 /** Build a Track from an entry the library couldn't resolve (file moved, or
@@ -345,6 +351,16 @@ export default function App() {
   // while shuffle is on. Regenerated when shuffle turns on or the list resizes.
   const [order, setOrder] = useState<number[]>([]);
   const [playlistDir, setPlaylistDir] = useState<string | null>(null);
+  // The file the list was opened from or last saved to, which Save offers
+  // again. Kept between launches, as the list is. Dropped once the list is
+  // replaced or cleared, so that Save never offers it for other music.
+  const [playlistFile, setPlaylistFile] = useState<string | null>(() =>
+    localStorage.getItem(PLAYLIST_FILE_KEY),
+  );
+  useEffect(() => {
+    if (playlistFile) localStorage.setItem(PLAYLIST_FILE_KEY, playlistFile);
+    else localStorage.removeItem(PLAYLIST_FILE_KEY);
+  }, [playlistFile]);
   const [dbPath, setDbPath] = useState<string | null>(null);
   const [sort, setSort] = useState<SortKey>("artist");
   const [filter, setFilter] = useState("");
@@ -843,6 +859,7 @@ export default function App() {
     if (!tracks.length) return;
     const i = Math.max(0, Math.min(startIndex, tracks.length - 1));
     setManualOrder(tracks);
+    setPlaylistFile(null);
     setSortKey(null); // a fresh selection defines its own manual order
     setIndex(i);
     setNowPlaying(tracks[i]);
@@ -885,6 +902,7 @@ export default function App() {
     // remaining row (it still shows + anchors prev/next); fully empty + stop
     // only when nothing is playing. Either way, drop back to the Manual view.
     setSortKey(null);
+    setPlaylistFile(null);
     if (nowPlaying) {
       setManualOrder([nowPlaying]);
       setIndex(0);
@@ -1036,6 +1054,8 @@ export default function App() {
     try {
       const items = parseXspf(await readTextFile(picked));
       setManualOrder(await resolveEntries(items));
+      // Never offer to overwrite a file nothing could be read from.
+      setPlaylistFile(items.length ? picked : null);
       setSortKey(null); // an opened file is its own fresh manual order
       // Opening a playlist replaces the up-next queue but must NOT interrupt
       // what's playing (audio or video). Detach the cursor (index → -1) and
@@ -1052,16 +1072,17 @@ export default function App() {
   const savePlaylistFile = useCallback(async () => {
     if (!playlist.length) return;
     const dest = await save({
-      defaultPath: `${playlistDir ? playlistDir + "/" : ""}nplay.xspf`,
+      defaultPath: playlistFile ?? `${playlistDir ? playlistDir + "/" : ""}nplay.xspf`,
       filters: [{ name: "XSPF playlist", extensions: ["xspf"] }],
     });
     if (!dest) return;
     try {
-      await writeTextFile(dest, buildXspf(playlist.map(toEntry)));
+      await writeTextFile(dest, buildXspf(playlist.map(toEntry), playlistName(dest)));
+      setPlaylistFile(dest);
     } catch (e) {
       console.error("playlist save failed", e);
     }
-  }, [playlist, playlistDir]);
+  }, [playlist, playlistDir, playlistFile]);
 
   // Stop = eject. Unloads the track and returns to the "Nothing playing" state
   // the app opens in — the only other way out of playback is letting the queue
@@ -1874,6 +1895,7 @@ export default function App() {
                 onClear={clearPlaylist}
                 onLoad={loadPlaylistFile}
                 onSave={savePlaylistFile}
+                fileName={playlistFile && playlistName(playlistFile)}
                 onRemoveUnavailable={removeUnavailableFromPlaylist}
                 onRemoveDuplicates={removeDuplicatesFromPlaylist}
                 onReorder={reorderPlaylist}
