@@ -62,13 +62,20 @@ export function formatNdj(doc: Ndj): string {
   return [...doc.headers, ...(doc.headers.length ? [""] : []), ...cues].join("\n") + "\n";
 }
 
-/** A line written `artist - title`, in its two parts, or the whole line as the
- *  title when it is not. Only a hyphen with spaces round it divides them. */
+// What may stand between artist and title. A hyphen (or "--", or a minus) needs
+// a space either side, as names have them: "µ-Ziq". A long dash needs only one,
+// as Discogs' "Gemini 6– Skysoaring". A tab is a space here, but not a divider
+// by itself: "Untitled	23:37" is a title and its length. Commas, colons and
+// slashes are left out, being part of too many names.
+const DIVIDER = /\s+(?:-{1,3}|[\u2010\u2011\u2212])\s+|\s*[\u2013-\u2015]\s+|\s+[\u2013-\u2015]/;
+
+/** A line written `artist - title`, in its two parts at the first divider, or
+ *  the whole line as the title when it has none. */
 export function splitCue(text: string): { artist: string | null; title: string } {
-  const at = text.indexOf(" - ");
-  const artist = text.slice(0, Math.max(0, at)).trim();
-  const title = text.slice(at + 3).trim();
-  return at > 0 && artist && title ? { artist, title } : { artist: null, title: text };
+  const m = DIVIDER.exec(text);
+  const artist = m ? text.slice(0, m.index).trim() : "";
+  const title = m ? text.slice(m.index + m[0].length).trim() : "";
+  return artist && title ? { artist, title } : { artist: null, title: text };
 }
 
 /** The lines of a mix as the library and the stars are asked about them. */

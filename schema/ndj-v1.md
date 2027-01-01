@@ -32,6 +32,9 @@ nmb allstars - bug ep track 4
   known**; a reader may then divide it at the first ` - ` (a hyphen with a space
   either side). A line without one is shown whole: edits, white labels and
   unknowns have to fit too.
+- A reader should also take a long dash (`–`, `—`) with a space or tab on at
+  least one side, which is what text copied from a web page often has. Not a tab
+  alone, a comma, a colon or a slash: those belong to names and track lengths.
 - **Headers** (`[ar:…]`, `[ti:…]` and any other `[name:…]`) may come before the
   first track. Keep the ones you do not know.
 - UTF-8, one line ending style, blank lines ignored.

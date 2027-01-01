@@ -5,6 +5,14 @@ siblings (ndisc / ndisc.view / glmps), nplay is a local player and **not** a
 participant in the ndisc Nostr wire contract, so it tracks a single axis: this
 app's own semver, below.
 
+## 0.13.2 — 2027-01-01
+
+### Fixed
+
+- **A tracklist line with a long dash is read as artist and title**, as in text
+  copied from Discogs (`Speedy J – Pepper`). Only ` - ` was, so the other lines
+  were never matched with the library. The files are not changed.
+
 ## 0.13.1 — 2027-01-01
 
 ### Removed
