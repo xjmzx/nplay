@@ -10,6 +10,8 @@
 // External tools (ffmpeg/ffprobe) are resolved to an absolute path
 // before spawning — see tools.rs for why PATH alone is not enough.
 mod file_decoder;
+mod listening;
+mod merge;
 mod owned;
 mod place;
 mod relink;
@@ -249,6 +251,7 @@ fn open(app: &AppHandle) -> Result<Connection, String> {
     .map_err(|e| e.to_string())?;
     conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
     conn.execute_batch(stars::SCHEMA).map_err(|e| e.to_string())?;
+    conn.execute_batch(listening::SCHEMA).map_err(|e| e.to_string())?;
     conn.execute_batch(place::SCHEMA).map_err(|e| e.to_string())?;
     // Migrate DBs created before `playable` existed (next scan repopulates it).
     let _ = conn.execute(
@@ -1509,6 +1512,10 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
     // effort: a missing or stale export must never fail a scan.
     let _ = apply_catalogue(&conn, &sources);
     let _ = apply_cover_marks(&conn, &sources);
+    // A mix that turned up gets the tracklist kept for it.
+    if let Ok(places) = listening_places(&app) {
+        let _ = listening::load(&conn, &Default::default(), &[], &HashMap::new(), &places, listening::Run::Arrived);
+    }
 
     let _ = app.emit(
         "scan-progress",
@@ -2195,6 +2202,60 @@ async fn set_star(app: AppHandle, id: i64, on: bool) -> Result<(), String> {
 #[tauri::command]
 async fn unplaced_stars(app: AppHandle, mix: stars::Mix, lines: Vec<owned::Wanted>) -> Result<Vec<i64>, String> {
     with_library(app, move |c| stars::unplaced(c, &mix, &lines)).await
+}
+
+fn listening_places(app: &AppHandle) -> Result<listening::Places, String> {
+    Ok(listening::Places {
+        replaced: app_data_dir(app)?.join("replaced"),
+        playlists: PathBuf::from(default_playlist_dir(app.clone())?),
+    })
+}
+
+/// Whose discography this computer has, by ndisc's id for it.
+fn discography_id() -> Option<String> {
+    let raw = fs::read_to_string(catalogue_path().ok()?).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    v["discography"]["id"].as_str().map(String::from)
+}
+
+/// Save this device's stars, tracklists and chosen playlists to `path`, for
+/// one's own other devices (listening.rs).
+#[tauri::command]
+async fn save_listening(app: AppHandle, path: String, playlists: Vec<listening::Chosen>) -> Result<listening::Saved, String> {
+    with_library(app, move |c| {
+        let (json, saved) = listening::save(c, &playlists, discography_id())?;
+        listening::write_whole(Path::new(&path), &json)?;
+        Ok(saved)
+    })
+    .await
+}
+
+/// Merge such a file in, or with `preview` only say what that would do.
+#[tauri::command]
+async fn load_listening(
+    app: AppHandle,
+    path: String,
+    playlists: Vec<listening::Chosen>,
+    choices: HashMap<String, String>,
+    preview: bool,
+) -> Result<listening::Outcome, String> {
+    let places = listening_places(&app)?;
+    with_library(app, move |c| {
+        let raw = fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+        let file = listening::read(&raw, discography_id().as_deref())?;
+        let run = if preview { listening::Run::Preview } else { listening::Run::Apply };
+        listening::load(c, &file, &playlists, &choices, &places, run)
+    })
+    .await
+}
+
+/// A name for this computer's file, so that each device has its own.
+#[tauri::command]
+fn device_name() -> String {
+    let out = std::process::Command::new("hostname").output().ok();
+    let name = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let short = name.split('.').next().unwrap_or("").to_string();
+    if short.is_empty() { "this-device".into() } else { short }
 }
 
 async fn with_library<T: Send + 'static>(
@@ -3083,6 +3144,9 @@ pub fn run() {
             cue_marks,
             set_cue_star,
             list_stars,
+            save_listening,
+            load_listening,
+            device_name,
             set_star,
             unplaced_stars,
             sound_shape,

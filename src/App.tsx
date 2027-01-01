@@ -105,6 +105,7 @@ import {
   type LibrarySource,
 } from "./lib/tauri";
 import { buildXspf, parseXspf } from "./lib/xspf";
+import { Listening } from "./components/Listening";
 import { Stars } from "./components/Stars";
 import { VersionChip } from "./components/VersionChip";
 
@@ -569,6 +570,9 @@ export default function App() {
   const [laneSlot, setLaneSlot] = useState<HTMLElement | null>(null);
   // Bumped when the text editor saves, so the list starts again from the file.
   const [ndjVersion, setNdjVersion] = useState(0);
+  const [listeningOpen, setListeningOpen] = useState(false);
+  // Bumped when a file of my listening was loaded: the tracklist may be new.
+  const [listeningVersion, setListeningVersion] = useState(0);
   const sheetEdit = lyricsEdit !== null || ndjEdit !== null;
   const hasSheet = sheetEdit || lyrics !== null || ndj !== null;
   const lyricsOpen = sheetEdit || (hasSheet && !lyricsCollapsed);
@@ -604,13 +608,15 @@ export default function App() {
     let alive = true;
     trackNdj(path)
       .then((text) => {
-        if (alive && text !== null) setNdj({ track: path, text });
+        if (!alive || text === null) return;
+        setNdj({ track: path, text });
+        setNdjVersion((v) => v + 1);
       })
       .catch((e) => console.error("tracklist", e));
     return () => {
       alive = false;
     };
-  }, [current?.path]);
+  }, [current?.path, listeningVersion]);
   const startLyricsEdit = () => {
     if (!current) return;
     setLyricsEdit({ path: current.path, title: current.title, initial: lyrics?.text ?? "" });
@@ -2110,7 +2116,34 @@ export default function App() {
       />
 
       {starsOpen && (
-        <Stars onClose={() => setStarsOpen(false)} onChanged={() => setStarVersion((v) => v + 1)} />
+        <Stars
+          onClose={() => setStarsOpen(false)}
+          onChanged={() => setStarVersion((v) => v + 1)}
+          onCarry={() => {
+            setStarsOpen(false);
+            setListeningOpen(true);
+          }}
+        />
+      )}
+      {listeningOpen && (
+        <Listening
+          busy={
+            marking || ndjEdit
+              ? "A tracklist is being edited. Finish that before loading."
+              : scanning
+                ? "The library is being scanned. Wait for that before loading."
+                : null
+          }
+          playlistDir={playlistDir}
+          onClose={() => setListeningOpen(false)}
+          onLoaded={(replaced) => {
+            setStarVersion((v) => v + 1);
+            setListeningVersion((v) => v + 1);
+            // The open playlist is no longer what its file holds: don't offer
+            // to save over it.
+            if (playlistFile && replaced.includes(playlistFile)) setPlaylistFile(null);
+          }}
+        />
       )}
       <Health
         open={healthOpen}

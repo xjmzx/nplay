@@ -1,6 +1,7 @@
 # Your own tracklists and stars on every machine (design)
 
-**Status:** proposed · 2026-12-29 · step 1 of [§ 11](#11-order-of-work) built, nothing else
+**Status:** proposed · 2026-12-29 · steps 1 and 2 of [§ 11](#11-order-of-work)
+built, and a file to carry by hand ([`my-listening.md`](my-listening.md))
 **Goal:** mark a mix or star a track on one machine and find it on the others,
 without anyone else being able to read it. It must be of use there even when
 that machine has neither the mix nor the track.
@@ -281,7 +282,8 @@ Steps 1 and 2 need no key and no network, and are worth having alone.
 1. **Stars that can travel**: the changes in § 8, and the list of all stars.
    *Built 2026-12-29.*
 2. **Merge, on its own.** The table in § 6 as a pure function with tests. It is
-   the part that can lose work.
+   the part that can lose work. *Built 2027-01-01*, with a file to save and load:
+   see [`my-listening.md`](my-listening.md).
 3. **The key**, in the keyring, off by default.
 4. **Send and fetch**, by a button: the stars first, as they are the easier
    merge, then one mix.

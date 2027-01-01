@@ -41,6 +41,8 @@ covers read via `lofty`.
 - **Tracklists** — a DJ mix with an `.ndj` file beside it shows which track is
   playing and jumps between them; times can be marked by ear while listening
   ([`schema/ndj-v1.md`](schema/ndj-v1.md)).
+- **My listening** — stars, tracklists and chosen playlists in one file, to carry
+  to your own other devices and merge there ([`docs/my-listening.md`](docs/my-listening.md)).
 - **BPM** — shown when one was set by hand in nsmpl, read from the suite-shared
   `bpm.json` store. nplay detects none itself.
 - **Library health** — flags unplayable / undecodable formats with an

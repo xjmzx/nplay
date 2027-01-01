@@ -353,6 +353,57 @@ export function setStar(id: number, on: boolean): Promise<void> {
   return invoke("set_star", { id, on });
 }
 
+/** A playlist chosen to travel: its file as it is, and what is in it. */
+export interface ChosenPlaylist {
+  path: string;
+  text: string;
+  entries: TrackEntry[];
+}
+
+export interface ListeningItem {
+  key: string;
+  name: string;
+  what: "same" | "older" | "new" | "updated" | "merged" | "waiting" | "otherEdit" | "ask" | "beside" | "failed";
+  why: "noBase" | "sameTrack" | "lines" | "order" | null;
+  /** Tracks with a time, and all tracks: here, and in the file. */
+  mine: [number, number] | null;
+  theirs: [number, number] | null;
+  error: string | null;
+}
+
+export interface ListeningOutcome {
+  savedAt: number;
+  stars: { added: string[]; removed: string[] };
+  tracklists: ListeningItem[];
+  playlists: ListeningItem[];
+  playlistPaths: string[];
+}
+
+export interface ListeningSaved {
+  stars: number;
+  starsLeft: number;
+  tracklists: number;
+  playlists: number;
+}
+
+export function saveListening(path: string, playlists: ChosenPlaylist[]): Promise<ListeningSaved> {
+  return invoke("save_listening", { path, playlists });
+}
+
+/** Merge such a file in; with `preview`, only say what that would do. */
+export function loadListening(
+  path: string,
+  playlists: ChosenPlaylist[],
+  choices: Record<string, string>,
+  preview: boolean,
+): Promise<ListeningOutcome> {
+  return invoke("load_listening", { path, playlists, choices, preview });
+}
+
+export function deviceName(): Promise<string> {
+  return invoke("device_name");
+}
+
 /** Stars on unknown tracks of this mix whose line can't be told any more. */
 export function unplacedStars(mix: Mix, lines: CueLine[]): Promise<number[]> {
   return invoke("unplaced_stars", { mix, lines });

@@ -5,6 +5,18 @@ siblings (ndisc / ndisc.view / glmps), nplay is a local player and **not** a
 participant in the ndisc Nostr wire contract, so it tracks a single axis: this
 app's own semver, below.
 
+## 0.16.0 — 2027-01-01
+
+### Added
+
+- **My listening: take your stars, tracklists and playlists to your other
+  devices**, in one file. Save and load it from the stars list in the header.
+  Playlists only go along if you choose them. Loading first shows what would
+  change. Times marked on two devices are joined, and where nplay can't tell
+  which list is right it asks. Nothing is deleted because a file lacks it, and
+  whatever is replaced is kept in nplay's data folder. A tracklist whose mix
+  isn't on the device waits until it is. See `docs/my-listening.md`.
+
 ## 0.15.1 — 2027-01-01
 
 ### Changed

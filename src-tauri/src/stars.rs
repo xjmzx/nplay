@@ -70,6 +70,8 @@ struct Star {
     before: Option<String>,
     after: Option<String>,
     on: bool,
+    starred_at: i64,
+    changed_at: i64,
     keys: Vec<Key>,
 }
 
@@ -114,7 +116,8 @@ fn load(conn: &Connection) -> Result<Vec<Star>, String> {
     let read = || -> rusqlite::Result<Vec<Star>> {
         bring_over(conn)?;
         let mut stmt = conn.prepare(
-            "SELECT id, artist, title, mix_path, mix_artist, mix_title, line, line_count, before, after, is_on
+            "SELECT id, artist, title, mix_path, mix_artist, mix_title, line, line_count, before, after, is_on,
+                    starred_at, changed_at
                FROM stars ORDER BY starred_at DESC, id DESC",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -130,6 +133,8 @@ fn load(conn: &Connection) -> Result<Vec<Star>, String> {
                 before: r.get(8)?,
                 after: r.get(9)?,
                 on: r.get(10)?,
+                starred_at: r.get(11)?,
+                changed_at: r.get(12)?,
             })
         })?;
         rows.collect()
@@ -291,6 +296,110 @@ pub fn unplaced(conn: &Connection, mix: &Mix, lines: &[Wanted]) -> Result<Vec<i6
         .collect())
 }
 
+/// A star as it travels to one's other devices: names, never a path or a key.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Said {
+    artist: String,
+    title: String,
+    mix_artist: Option<String>,
+    mix_title: Option<String>,
+    /// A star taken away travels too, or it would come back.
+    pub on: bool,
+    starred_at: i64,
+    changed_at: i64,
+}
+
+#[derive(Serialize, Default, Clone, Debug, PartialEq)]
+pub struct Merged {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+/// The stars that can travel, and how many of those on can't: one on an unknown
+/// track has no name to go by.
+pub fn said(conn: &Connection) -> Result<(Vec<Said>, usize), String> {
+    let (named, unknown): (Vec<Star>, Vec<Star>) = load(conn)?.into_iter().partition(|s| !s.keys.is_empty());
+    let file = |path: &str| {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        Some(name.rsplit_once('.').map_or(name, |(n, _)| n).to_string()).filter(|n| !n.is_empty())
+    };
+    let out = named
+        .into_iter()
+        .map(|s| Said {
+            artist: s.track.artist,
+            title: s.track.title,
+            mix_title: s.mix.title.or_else(|| file(&s.mix.path)),
+            mix_artist: s.mix.artist,
+            on: s.on,
+            starred_at: s.starred_at,
+            changed_at: s.changed_at,
+        })
+        .collect();
+    Ok((out, unknown.iter().filter(|s| s.on).count()))
+}
+
+/// Bring in another device's stars: for each track the latest change wins. One
+/// that isn't in `said` is left as it is.
+pub fn merge(conn: &Connection, said: &[Said], now: i64) -> Result<Merged, String> {
+    let mut stars = load(conn)?;
+    let mut out = Merged::default();
+    let sql = |e: rusqlite::Error| e.to_string();
+    for s in said {
+        let keys = keys_of(&s.artist, &s.title);
+        if keys.is_empty() {
+            continue;
+        }
+        // A clock that runs ahead must not win for ever.
+        let at = s.changed_at.min(now);
+        let name = if s.artist.is_empty() { s.title.clone() } else { format!("{} - {}", s.artist, s.title) };
+        let here: Vec<usize> = (0..stars.len()).filter(|&i| shares_key(&stars[i].keys, &keys)).collect();
+        let Some(&newest) = here.iter().max_by_key(|&&i| stars[i].changed_at) else {
+            conn.execute(
+                "INSERT INTO stars (artist, title, mix_path, mix_artist, mix_title, is_on, starred_at, changed_at)
+                 VALUES (?1, ?2, '', ?3, ?4, ?5, ?6, ?7)",
+                params![s.artist, s.title, s.mix_artist, s.mix_title, s.on, s.starred_at.min(now), at],
+            )
+            .map_err(sql)?;
+            if s.on {
+                out.added.push(name);
+            }
+            stars.push(Star {
+                id: conn.last_insert_rowid(),
+                track: Wanted { artist: s.artist.clone(), title: s.title.clone() },
+                mix: Mix { path: String::new(), artist: s.mix_artist.clone(), title: s.mix_title.clone() },
+                line: None,
+                line_count: None,
+                before: None,
+                after: None,
+                on: s.on,
+                starred_at: s.starred_at,
+                changed_at: at,
+                keys,
+            });
+            continue;
+        };
+        let on = here.iter().any(|&i| stars[i].on);
+        let was = stars[newest].changed_at;
+        // At the same moment, the star stays.
+        if at < was || (at == was && (on || !s.on)) {
+            continue;
+        }
+        // Off is for every row of the track, on for one of them.
+        let rows = if s.on { vec![newest] } else { here };
+        for i in rows {
+            conn.execute("UPDATE stars SET is_on = ?2, changed_at = ?3 WHERE id = ?1", params![stars[i].id, s.on, at]).map_err(sql)?;
+            (stars[i].on, stars[i].changed_at) = (s.on, at);
+        }
+        match (on, s.on) {
+            (false, true) => out.added.push(name),
+            (true, false) => out.removed.push(name),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,6 +533,51 @@ mod tests {
         assert_eq!(starred(&c, &m, &l), [1], "one taken away does not come back");
         let old: i64 = c.query_row("SELECT count(*) FROM starred", [], |r| r.get(0)).unwrap();
         assert_eq!((old, rows(&c)), (2, 2));
+    }
+
+    #[test]
+    fn stars_from_another_device_join_and_the_latest_change_wins() {
+        let (pc, phone) = (db(), db());
+        let at = |c: &Connection, title: &str, on: bool, t: i64| {
+            c.execute("DELETE FROM stars WHERE title = ?1", [title]).unwrap();
+            c.execute("INSERT INTO stars (artist, title, mix_path, is_on, starred_at, changed_at) VALUES ('a', ?1, '/m/Mix 1.mp3', ?2, 50, ?3)", params![title, on, t]).unwrap();
+        };
+        let on = |c: &Connection| {
+            let mut v: Vec<String> = list(c).unwrap().into_iter().map(|s| s.title).collect();
+            v.sort();
+            v
+        };
+        for (title, here, there) in [
+            ("both", Some((true, 100)), Some((true, 200))),
+            ("gone there", Some((true, 100)), Some((false, 200))),
+            ("gone there first", Some((true, 200)), Some((false, 100))),
+            ("same moment", Some((true, 100)), Some((false, 100))),
+            ("only here", Some((true, 100)), None),
+            ("only there", None, Some((true, 100))),
+            ("gone, never here", None, Some((false, 100))),
+        ] {
+            if let Some((o, t)) = here { at(&pc, title, o, t) }
+            if let Some((o, t)) = there { at(&phone, title, o, t) }
+        }
+        phone.execute("INSERT INTO stars (artist, title, mix_path) VALUES ('ID', 'ID', '/m/x.mp3')", []).unwrap();
+        let (from_phone, left) = said(&phone).unwrap();
+        assert_eq!((from_phone.len(), left), (6, 1));
+        assert_eq!(from_phone[0].mix_title.as_deref(), Some("Mix 1"), "no path, its name");
+        let got = merge(&pc, &from_phone, 1000).unwrap();
+        assert_eq!((got.added, got.removed), (vec!["a - only there".to_string()], vec!["a - gone there".to_string()]));
+        let want = ["both", "gone there first", "only here", "only there", "same moment"];
+        assert_eq!(on(&pc), want);
+        assert_eq!(merge(&pc, &from_phone, 1000).unwrap(), Merged::default(), "twice is once");
+        // An empty device takes everything and removes nothing.
+        assert_eq!(merge(&pc, &[], 1000).unwrap(), Merged::default());
+        merge(&phone, &said(&pc).unwrap().0, 1000).unwrap();
+        phone.execute("DELETE FROM stars WHERE title = 'ID'", []).unwrap();
+        assert_eq!(on(&phone), want);
+        // A device whose clock is ahead doesn't win for ever.
+        let ahead = Said { changed_at: 9_999_999, on: false, ..said(&pc).unwrap().0.into_iter().find(|s| s.title == "both").unwrap() };
+        merge(&pc, &[ahead], 1000).unwrap();
+        at(&phone, "both", true, 1001);
+        assert_eq!(merge(&pc, &said(&phone).unwrap().0, 1002).unwrap().added, ["a - both"]);
     }
 
     #[test]

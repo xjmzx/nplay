@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use rusqlite::Connection;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::owned::{keys_of, normalize_field, Key};
 use crate::{map_track_row, TrackRow, TRACK_COLUMNS};
@@ -20,15 +20,21 @@ const SAME_LENGTH: f64 = 2.0;
 
 /// What a saved entry says of its track. Older ones have a path and a title;
 /// those from another player may have the path alone.
-#[derive(Deserialize, Default, Clone, Debug)]
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Entry {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub path: String,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub artist: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub album: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub track_no: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub disc_no: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
 }
 

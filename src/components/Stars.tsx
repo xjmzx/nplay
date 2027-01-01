@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Disc3, Star, X } from "lucide-react";
+import { ArrowLeftRight, Disc3, Star, X } from "lucide-react";
 import { cn } from "../lib/cn";
 import { mixLines, mixOf } from "../lib/ndj";
 import { listStars, setStar, trackNdj, unplacedStars, type StarredTrack } from "../lib/tauri";
@@ -25,7 +25,16 @@ function mixName({ path, artist, title }: StarredTrack["mix"]): string {
 
 // Every starred track, wherever it was starred. The ones not in this library
 // are the wants: nothing marks them as such, and each leaves once it is here.
-export function Stars({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {
+export function Stars({
+  onClose,
+  onChanged,
+  onCarry,
+}: {
+  onClose: () => void;
+  onChanged: () => void;
+  /** Take them to another device. */
+  onCarry: () => void;
+}) {
   const [stars, setStars] = useState<StarredTrack[] | null>(null);
   const [unplaced, setUnplaced] = useState<Set<number>>(new Set());
   // Taken away while the list is open: they stay in it, to be put back.
@@ -91,6 +100,14 @@ export function Stars({ onClose, onChanged }: { onClose: () => void; onChanged: 
           </button>
           <button onClick={() => setWantsOnly(true)} aria-pressed={wantsOnly} className={tab(wantsOnly)}>
             Not in this library {stars ? wants.length : ""}
+          </button>
+          <button
+            onClick={onCarry}
+            className="p-1.5 text-muted hover:text-fg"
+            title="My listening: save or load stars, tracklists and playlists"
+            aria-label="My listening"
+          >
+            <ArrowLeftRight size={14} />
           </button>
           <button onClick={onClose} className="p-1.5 text-muted hover:text-fg" title="Close" aria-label="Close">
             <X size={14} />
