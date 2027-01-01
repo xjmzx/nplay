@@ -168,7 +168,7 @@ function Tile({
   return (
     <div
       className="group min-w-0"
-      draggable
+      draggable={album.here}
       onDragStart={(e) => {
         // Same payload as a Collection album row, so it drops on the Playlist.
         e.dataTransfer.setData(
@@ -182,7 +182,11 @@ function Tile({
       <div
         className={
           "relative aspect-square rounded-lg overflow-hidden bg-surface/40 border shadow-inner " +
-          (playing ? "border-accent" : "border-surface/60")
+          (!album.here
+            ? "border-dashed border-muted/60"
+            : playing
+              ? "border-accent"
+              : "border-surface/60")
         }
       >
         {cover ? (
@@ -192,7 +196,9 @@ function Tile({
             loading="lazy"
             decoding="async"
             onError={() => setBroken(true)}
-            className="absolute inset-0 w-full h-full object-cover"
+            className={
+              "absolute inset-0 w-full h-full object-cover " + (album.here ? "" : "opacity-40")
+            }
           />
         ) : (
           <div className="absolute inset-0 flex items-center justify-center p-1.5">
@@ -221,7 +227,15 @@ function Tile({
             }
           />
         )}
+        {/* Nothing to play: the whole tile only says what it is. */}
+        {!album.here && (
+          <div
+            className="absolute inset-0"
+            title={`${[album.album, album.artist, album.label].filter(Boolean).join(" · ")}\nNot on this device`}
+          />
+        )}
         {/* Click the art to play; the corner button appends instead. */}
+        {album.here && (<>
         <button
           onClick={onPlay}
           title={[album.album, album.artist, album.label].filter(Boolean).join(" · ")}
@@ -244,6 +258,7 @@ function Tile({
         >
           <Plus size={14} />
         </button>
+        </>)}
       </div>
     </div>
   );

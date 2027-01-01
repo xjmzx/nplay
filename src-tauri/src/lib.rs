@@ -11,6 +11,7 @@
 // before spawning — see tools.rs for why PATH alone is not enough.
 mod file_decoder;
 mod owned;
+mod place;
 mod shape;
 mod stars;
 mod tools;
@@ -247,6 +248,7 @@ fn open(app: &AppHandle) -> Result<Connection, String> {
     .map_err(|e| e.to_string())?;
     conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
     conn.execute_batch(stars::SCHEMA).map_err(|e| e.to_string())?;
+    conn.execute_batch(place::SCHEMA).map_err(|e| e.to_string())?;
     // Migrate DBs created before `playable` existed (next scan repopulates it).
     let _ = conn.execute(
         "ALTER TABLE tracks ADD COLUMN playable INTEGER NOT NULL DEFAULT 1",
@@ -451,10 +453,25 @@ fn library_sources(app: AppHandle) -> Vec<LibrarySource> {
 // so the library filters by label offline, with no relay round-trip. (Sibling of
 // published.json, which means something different: what ndisc has *published*.)
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct CatalogueRelease {
+    /// The full path on the computer that wrote the file. Empty for a release
+    /// with no folder.
+    #[serde(default)]
     dir: String,
+    /// The named library folder it is in and the path inside that (ndisc
+    /// 0.27.0), which is what another device can go by. See place.rs.
+    #[serde(default)]
+    root: Option<String>,
+    #[serde(default)]
+    relpath: Option<String>,
+    #[serde(default)]
+    artist: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    year: Option<i64>,
     #[serde(default)]
     label: Option<String>,
     #[serde(default)]
@@ -474,7 +491,7 @@ struct LibraryCollection {
     color: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct CatalogueManifest {
     /// Absent from an older ndisc's file, which is read as no collections.
@@ -482,6 +499,12 @@ struct CatalogueManifest {
     collections: Vec<LibraryCollection>,
     #[serde(default)]
     releases: Vec<CatalogueRelease>,
+    /// Releases ndisc has no folder for, such as a record never ripped.
+    #[serde(default)]
+    without_folder: Vec<CatalogueRelease>,
+    /// The library folders of the computer that wrote it, name to path.
+    #[serde(default)]
+    roots: BTreeMap<String, String>,
 }
 
 #[derive(Serialize)]
@@ -532,15 +555,37 @@ fn match_dirs(conn: &Connection, wanted: &[&str]) -> Result<Vec<Option<String>>,
 /// Join ndisc's catalogue onto our albums by folder. Returns how many albums
 /// matched. A missing manifest is not an error — the columns just stay null and
 /// the label filter is simply empty.
-fn apply_catalogue(conn: &Connection) -> Result<usize, String> {
+fn apply_catalogue(conn: &Connection, sources: &[LibrarySource]) -> Result<usize, String> {
     let raw = match fs::read_to_string(catalogue_path()?) {
         Ok(s) => s,
         Err(_) => return Ok(0),
     };
-    apply_catalogue_json(conn, &raw)
+    apply_catalogue_json(conn, &raw, sources)
 }
 
-fn apply_catalogue_json(conn: &Connection, raw: &str) -> Result<usize, String> {
+/// The album each release is, by its full path and then by its place inside a
+/// library folder. None where it isn't in this library.
+fn locate(
+    conn: &Connection,
+    releases: &[&CatalogueRelease],
+    roots: &BTreeMap<String, String>,
+    sources: &[LibrarySource],
+) -> Result<Vec<Option<String>>, String> {
+    let wanted: Vec<&str> = releases.iter().map(|r| r.dir.as_str()).collect();
+    let mut dirs = match_dirs(conn, &wanted)?;
+    let albums = conn
+        .prepare("SELECT dir FROM albums")
+        .and_then(|mut st| st.query_map([], |r| r.get(0))?.collect::<Result<Vec<String>, _>>())
+        .map_err(|e| e.to_string())?;
+    place::by_place(releases, &mut dirs, roots, sources, &albums);
+    Ok(dirs)
+}
+
+fn apply_catalogue_json(
+    conn: &Connection,
+    raw: &str,
+    sources: &[LibrarySource],
+) -> Result<usize, String> {
     let manifest: CatalogueManifest =
         serde_json::from_str(raw).map_err(|e| format!("catalogue.json: {e}"))?;
     // ONE transaction for the whole join. Left unbatched, ~2.4k individual
@@ -552,8 +597,17 @@ fn apply_catalogue_json(conn: &Connection, raw: &str) -> Result<usize, String> {
         .map_err(|e| e.to_string())?;
     let mut matched = 0usize;
     {
-        let wanted: Vec<&str> = manifest.releases.iter().map(|r| r.dir.as_str()).collect();
-        let dirs = match_dirs(&tx, &wanted)?;
+        let releases: Vec<&CatalogueRelease> = manifest.releases.iter().collect();
+        let dirs = locate(&tx, &releases, &manifest.roots, sources)?;
+        let elsewhere: Vec<&CatalogueRelease> = releases
+            .iter()
+            .zip(&dirs)
+            .filter(|(_, dir)| dir.is_none())
+            .map(|(r, _)| *r)
+            .chain(&manifest.without_folder)
+            .collect();
+        place::keep_elsewhere(&tx, &elsewhere, &manifest.roots, sources)
+            .map_err(|e| e.to_string())?;
         let mut stmt = tx
             .prepare("UPDATE albums SET label = ?1, catalog = ?2, collections = ?3 WHERE dir = ?4")
             .map_err(|e| e.to_string())?;
@@ -597,13 +651,31 @@ struct CoverMarksFile {
 /// the mark ndisc draws on its cover (medium, source colour, partial, genres),
 /// kept as ndisc wrote it. Every mark is replaced, so one ndisc no longer has
 /// goes too. A missing file leaves the marks as they are.
-fn apply_cover_marks(conn: &Connection) -> Result<usize, String> {
+///
+/// The file names folders by their full path only, so the catalogue written
+/// beside it says where each of them is on another device. Runs after the
+/// catalogue join, which makes the list of releases that aren't here.
+fn apply_cover_marks(conn: &Connection, sources: &[LibrarySource]) -> Result<usize, String> {
     let raw = match fs::read_to_string(suite_shared_dir()?.join("cover-marks.json")) {
         Ok(s) => s,
         Err(_) => return Ok(0),
     };
+    let catalogue = fs::read_to_string(catalogue_path()?).ok();
+    apply_cover_marks_json(conn, &raw, catalogue.as_deref(), sources)
+}
+
+fn apply_cover_marks_json(
+    conn: &Connection,
+    raw: &str,
+    catalogue: Option<&str>,
+    sources: &[LibrarySource],
+) -> Result<usize, String> {
+    let manifest: CatalogueManifest =
+        catalogue.and_then(|c| serde_json::from_str(c).ok()).unwrap_or_default();
+    let known: HashMap<&str, &CatalogueRelease> =
+        manifest.releases.iter().map(|r| (r.dir.as_str(), r)).collect();
     let file: CoverMarksFile =
-        serde_json::from_str(&raw).map_err(|e| format!("cover-marks.json: {e}"))?;
+        serde_json::from_str(raw).map_err(|e| format!("cover-marks.json: {e}"))?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     tx.execute("UPDATE albums SET mark = NULL", [])
         .map_err(|e| e.to_string())?;
@@ -614,13 +686,25 @@ fn apply_cover_marks(conn: &Connection) -> Result<usize, String> {
             .iter()
             .filter_map(|m| Some((m, m.get("dir")?.as_str()?)))
             .collect();
-        let wanted: Vec<&str> = marks.iter().map(|(_, dir)| *dir).collect();
-        let dirs = match_dirs(&tx, &wanted)?;
+        // A mark for a folder the catalogue doesn't have goes by its path alone.
+        let bare: Vec<CatalogueRelease> = marks
+            .iter()
+            .map(|(_, dir)| CatalogueRelease { dir: dir.to_string(), ..Default::default() })
+            .collect();
+        let wanted: Vec<&CatalogueRelease> =
+            marks.iter().zip(&bare).map(|((_, dir), b)| known.get(dir).copied().unwrap_or(b)).collect();
+        let dirs = locate(&tx, &wanted, &manifest.roots, sources)?;
         let mut stmt = tx
             .prepare("UPDATE albums SET mark = ?1 WHERE dir = ?2")
             .map_err(|e| e.to_string())?;
-        for ((m, _), dir) in marks.iter().zip(dirs) {
-            let Some(dir) = dir else { continue };
+        let mut away = tx
+            .prepare("UPDATE elsewhere SET mark = ?1 WHERE dir = ?2")
+            .map_err(|e| e.to_string())?;
+        for ((m, written), dir) in marks.iter().zip(dirs) {
+            let Some(dir) = dir else {
+                away.execute(params![m.to_string(), written]).map_err(|e| e.to_string())?;
+                continue;
+            };
             matched += stmt
                 .execute(params![m.to_string(), dir])
                 .map_err(|e| e.to_string())?;
@@ -635,8 +719,17 @@ fn apply_cover_marks(conn: &Connection) -> Result<usize, String> {
 #[tauri::command]
 fn refresh_catalogue(app: AppHandle) -> Result<usize, String> {
     let conn = open(&app)?;
-    let _ = apply_cover_marks(&conn);
-    apply_catalogue(&conn)
+    let sources = library_sources_for(&app);
+    let matched = apply_catalogue(&conn, &sources);
+    let _ = apply_cover_marks(&conn, &sources);
+    matched
+}
+
+/// The releases ndisc lists that have no music in this library, as albums with
+/// `here` false. They can be looked at, not played.
+#[tauri::command]
+fn list_elsewhere(app: AppHandle) -> Result<Vec<AlbumRow>, String> {
+    place::list_elsewhere(&open(&app)?).map_err(|e| e.to_string())
 }
 
 /// Distinct labels present in the library, with album counts — powers the filter.
@@ -1413,8 +1506,8 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
 
     // Enrich the freshly-indexed albums with ndisc's label / catalog. Best
     // effort: a missing or stale export must never fail a scan.
-    let _ = apply_catalogue(&conn);
-    let _ = apply_cover_marks(&conn);
+    let _ = apply_catalogue(&conn, &sources);
+    let _ = apply_cover_marks(&conn, &sources);
 
     let _ = app.emit(
         "scan-progress",
@@ -1481,6 +1574,8 @@ struct AlbumRow {
     mark: Option<serde_json::Value>,
     /// The ndisc collections holding it (ids, see `library_collections`).
     collections: Vec<i64>,
+    /// False for a release ndisc lists that has no music here (place.rs).
+    here: bool,
 }
 
 #[tauri::command]
@@ -1513,6 +1608,7 @@ fn list_albums(app: AppHandle) -> Result<Vec<AlbumRow>, String> {
                     .get::<_, Option<String>>(10)?
                     .and_then(|c| serde_json::from_str(&c).ok())
                     .unwrap_or_default(),
+                here: true,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -2971,6 +3067,7 @@ pub fn run() {
             library_collections,
             scan_library,
             list_albums,
+            list_elsewhere,
             list_album_tracks,
             tracks_by_paths,
             library_stats,
@@ -3017,6 +3114,7 @@ mod collection_tests {
     fn db() -> Connection {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(SCHEMA).unwrap();
+        c.execute_batch(place::SCHEMA).unwrap();
         c.execute_batch(
             "ALTER TABLE albums ADD COLUMN label TEXT;
              ALTER TABLE albums ADD COLUMN catalog TEXT;
@@ -3038,7 +3136,7 @@ mod collection_tests {
         let c = db();
         let full = r##"{"collections":[{"id":2,"name":"Apple Music","color":"#fa2d48"},{"id":8,"name":"Móatún 7"}],
             "releases":[{"dir":"/m/B12/MOA055","collections":[2,8]},{"dir":"/m/A/B"}]}"##;
-        assert_eq!(apply_catalogue_json(&c, full).unwrap(), 2);
+        assert_eq!(apply_catalogue_json(&c, full, &[]).unwrap(), 2);
         assert_eq!(held(&c, "/m/B12/MOA055").as_deref(), Some("[2,8]"));
         assert_eq!(held(&c, "/m/A/B"), None);
         let names: Vec<String> = collections_from(&c).into_iter().map(|x| x.name).collect();
@@ -3047,7 +3145,7 @@ mod collection_tests {
         assert_eq!(colors, [Some("#fa2d48".to_string()), None]);
 
         // Taken out of everything, and the release gone from ndisc.
-        apply_catalogue_json(&c, r#"{"collections":[],"releases":[]}"#).unwrap();
+        apply_catalogue_json(&c, r#"{"collections":[],"releases":[]}"#, &[]).unwrap();
         assert_eq!(held(&c, "/m/B12/MOA055"), None);
         assert!(collections_from(&c).is_empty());
     }
@@ -3064,7 +3162,7 @@ mod collection_tests {
         let json = "{\"collections\":[{\"id\":3,\"name\":\"Apple Music\"}],\"releases\":[\
             {\"dir\":\"/m/Bjo\u{308}rk/Homogenic\",\"collections\":[3]},\
             {\"dir\":\"/m/Nisen/#6\",\"collections\":[3]}]}";
-        assert_eq!(apply_catalogue_json(&c, json).unwrap(), 2);
+        assert_eq!(apply_catalogue_json(&c, json, &[]).unwrap(), 2);
         assert_eq!(held(&c, "/m/Bj\u{f6}rk/Homogenic").as_deref(), Some("[3]"));
         assert_eq!(held(&c, "/m/NISEN/#6").as_deref(), Some("[3]"));
     }
@@ -3081,7 +3179,7 @@ mod collection_tests {
             {"dir":"/m/A/B","collections":[2]},{"dir":"/m/a/B","collections":[3]}]}"#;
         // /m/X/y fits two albums, so neither. /m/A/B is exact, and /m/a/b is
         // left for the other spelling.
-        assert_eq!(apply_catalogue_json(&c, json).unwrap(), 2);
+        assert_eq!(apply_catalogue_json(&c, json, &[]).unwrap(), 2);
         assert_eq!(held(&c, "/m/X/Y"), None);
         assert_eq!(held(&c, "/m/x/y"), None);
         assert_eq!(held(&c, "/m/A/B").as_deref(), Some("[2]"));
@@ -3092,7 +3190,7 @@ mod collection_tests {
     fn an_older_ndisc_file_means_no_collections() {
         let c = db();
         let old = r#"{"version":2,"releases":[{"dir":"/m/A/B","label":"X"}]}"#;
-        assert_eq!(apply_catalogue_json(&c, old).unwrap(), 1);
+        assert_eq!(apply_catalogue_json(&c, old, &[]).unwrap(), 1);
         assert!(collections_from(&c).is_empty());
     }
 }

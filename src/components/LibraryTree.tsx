@@ -2,6 +2,7 @@ import { memo, useMemo, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
+  CircleDashed,
   Film,
   Music2,
   Play,
@@ -46,6 +47,24 @@ function GhostRows() {
     >
       <div className="flex-1" style={{ background: GHOST_FILL }} />
       <div className="w-9 shrink-0" style={{ background: GHOST_FILL }} />
+    </div>
+  );
+}
+
+/** A release with no music here: the album row's shape, with nothing to open,
+ *  play or drag. */
+function ElsewhereRow({ album }: { album: Album }) {
+  return (
+    <div className="flex items-center gap-1.5 py-0.5" title="Not on this device">
+      <CircleDashed size={13} className="text-muted/60 shrink-0" />
+      <span className="flex-1 truncate min-w-0 px-2 py-0.5 bg-surface/30 text-muted">
+        {album.album}
+      </span>
+      {album.year != null && (
+        <span className="shrink-0 px-1.5 py-0.5 bg-surface/30 text-muted text-[11px] tabular-nums">
+          {album.year}
+        </span>
+      )}
     </div>
   );
 }
@@ -275,6 +294,7 @@ function LibraryTreeImpl({
             {artistOpen && (
               <div className="ml-3 border-l border-surface/40 pl-1">
                 {g.albums.map((al) => {
+                  if (!al.here) return <ElsewhereRow key={al.id} album={al} />;
                   const albumOpen = openAlbums.has(al.id);
                   const tracks = trackCache[al.id] ?? [];
                   const isLoading = loading.has(al.id);

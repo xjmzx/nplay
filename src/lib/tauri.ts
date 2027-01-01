@@ -24,6 +24,9 @@ export interface Album {
   mark: CoverMark | null;
   /** The ndisc collections holding it, as ids (see `libraryCollections`). */
   collections: number[];
+  /** False for a release ndisc lists that has no music on this device: it can
+   *  be looked at, not played or queued. Its id is negative. */
+  here: boolean;
 }
 
 /** What ndisc draws on a release's cover: medium ring, source dot (colour or
@@ -154,6 +157,11 @@ export function scanLibrary(): Promise<ScanSummary> {
 
 export function listAlbums(): Promise<Album[]> {
   return invoke("list_albums");
+}
+
+/** The releases ndisc lists that have no music here (`here` false). */
+export function listElsewhere(): Promise<Album[]> {
+  return invoke("list_elsewhere");
 }
 
 export function listAlbumTracks(albumId: number): Promise<Track[]> {

@@ -29,6 +29,7 @@ import {
   Square,
   Table,
   Star,
+  CircleDashed,
 } from "lucide-react";
 import { CollectionGrid } from "./components/CollectionGrid";
 import { RefreshButton } from "./components/RefreshButton";
@@ -68,6 +69,7 @@ import {
   libraryDbPath,
   libraryStats,
   listAlbums,
+  listElsewhere,
   listLabels,
   refreshCatalogue,
   type LabelCount,
@@ -107,6 +109,7 @@ import { VersionChip } from "./components/VersionChip";
 
 const VOLUME_KEY = "nplay.volume";
 const THEME_KEY = "nplay.theme";
+const ELSEWHERE_KEY = "nplay.elsewhere";
 
 /** nplay had `.theme-upleb` in its CSS and NO switch — the theme was defined and
  *  unreachable, the only app in the suite like that. Adds the switch, and a
@@ -283,6 +286,19 @@ export default function App() {
   const [appVersion, setAppVersion] = useState<string | null>(null);
   const [mediaBaseUrl, setMediaBaseUrl] = useState("");
   const [albums, setAlbums] = useState<Album[]>([]);
+  // What ndisc lists that has no music here. Kept apart from `albums`, which
+  // is what can be played; only the two browsing panels ever see both.
+  const [elsewhere, setElsewhere] = useState<Album[]>([]);
+  const [showElsewhere, setShowElsewhere] = useState(
+    () => localStorage.getItem(ELSEWHERE_KEY) === "1",
+  );
+  useEffect(() => {
+    localStorage.setItem(ELSEWHERE_KEY, showElsewhere ? "1" : "0");
+  }, [showElsewhere]);
+  const listed = useMemo(
+    () => (showElsewhere && elsewhere.length ? [...albums, ...elsewhere] : albums),
+    [albums, elsewhere, showElsewhere],
+  );
   const [stats, setStats] = useState<LibraryStats | null>(null);
   // Main work area: the column layout, or the flat sortable table view.
   const [view, setView] = useState<"library" | "table">("library");
@@ -350,8 +366,8 @@ export default function App() {
     localStorage.setItem("nplay.source", sourceFilter);
   }, [sourceFilter]);
   const colButtons = useMemo(
-    () => collectionButtons(albums, sources, collections),
-    [albums, sources, collections],
+    () => collectionButtons(listed, sources, collections),
+    [listed, sources, collections],
   );
   // A remembered choice that is gone (from roots.json or ndisc) would hide
   // everything.
@@ -361,8 +377,8 @@ export default function App() {
     }
   }, [sources, colButtons, sourceFilter]);
   const shownAlbums = useMemo(
-    () => (sourceFilter ? albums.filter((a) => inCollection(a, sourceFilter)) : albums),
-    [albums, sourceFilter],
+    () => (sourceFilter ? listed.filter((a) => inCollection(a, sourceFilter)) : listed),
+    [listed, sourceFilter],
   );
   // The same choice for the track table, or null for everything.
   const shownAlbumIds = useMemo(
@@ -617,12 +633,13 @@ export default function App() {
       setLoadPhase("syncing labels…");
       await refreshCatalogue().catch(() => 0);
       setLoadPhase("loading library…");
-      const list = await listAlbums();
+      const [list, away] = await Promise.all([listAlbums(), listElsewhere().catch(() => [])]);
       // The playing track is looked up again by path and set together with the
       // new albums, so it never shows the album that now has its old id.
       const playing = nowPlayingRef.current;
       const row = playing && (await resolveEntries([playing]).catch(() => []))[0];
       setAlbums(list);
+      setElsewhere(away);
       if (row) setNowPlaying((cur) => (cur?.path === row.path ? relinkPlaying(cur, row) : cur));
       // Set together: a remembered collection is dropped if it isn't listed
       // once the folders are known.
@@ -1604,6 +1621,20 @@ export default function App() {
             <div className="shrink-0 mr-auto pr-3 min-[1100px]:ml-auto">
               <CollectionGrid buttons={colButtons} value={sourceFilter} onChange={setSourceFilter} />
             </div>
+          )}
+          {/* Only where ndisc lists something that isn't here to play. */}
+          {library && elsewhere.length > 0 && (
+            <button
+              onClick={() => setShowElsewhere((v) => !v)}
+              title={`${showElsewhere ? "Hide" : "Show"} the ${elsewhere.length.toLocaleString()} release${
+                elsewhere.length === 1 ? "" : "s"
+              } in ndisc with no music on this device`}
+              aria-label="Releases not on this device"
+              aria-pressed={showElsewhere}
+              className={cn(hdrBtn, showElsewhere && "bg-accent/20 text-accent")}
+            >
+              <CircleDashed size={14} />
+            </button>
           )}
           {scanning && (
             <span className="flex-1 min-w-0 max-w-[11rem] truncate text-right text-[11px] text-accent font-mono tabular-nums mr-1">

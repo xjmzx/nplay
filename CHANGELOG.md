@@ -5,6 +5,22 @@ siblings (ndisc / ndisc.view / glmps), nplay is a local player and **not** a
 participant in the ndisc Nostr wire contract, so it tracks a single axis: this
 app's own semver, below.
 
+## 0.14.0 — 2027-01-01
+
+### Added
+
+- **See the whole discography, not only what can be played here.** A dashed
+  circle in the header shows the releases ndisc lists that have no music on this
+  device, such as a record never ripped. They are dimmed, with a dashed edge, in
+  Home and the Collection, and can't be played or queued. Off at first, and the
+  button is only there when something is missing. Scans, playlists, stars and
+  counts are not affected.
+- **ndisc's details reach an album whose folder is somewhere else.** Labels,
+  collections and cover marks were joined by the full path, which is right only
+  on the computer ndisc wrote it on. With ndisc 0.27.0 or later, nplay also goes
+  by the path inside the library folder, whatever that folder is called here. If
+  more than one album could be meant, it leaves them alone.
+
 ## 0.13.2 — 2027-01-01
 
 ### Fixed
