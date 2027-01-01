@@ -12,6 +12,7 @@
 mod file_decoder;
 mod owned;
 mod place;
+mod relink;
 mod shape;
 mod stars;
 mod tools;
@@ -1615,7 +1616,7 @@ fn list_albums(app: AppHandle) -> Result<Vec<AlbumRow>, String> {
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct TrackRow {
     id: i64,
@@ -1630,18 +1631,26 @@ struct TrackRow {
     bit_depth: Option<i64>,
     is_video: bool,
     playable: bool,
+    /// The track's own artist, else its album's. With the album, what finds the
+    /// track again where its path is another (relink.rs).
+    artist: String,
+    album: String,
 }
+
+/// The columns `map_track_row` reads, of `tracks t JOIN albums a`.
+const TRACK_COLUMNS: &str = "t.id, t.album_id, t.path, t.title, t.track_no, t.disc_no, t.duration,
+    t.codec, t.sample_rate, t.bit_depth, t.is_video, t.playable,
+    COALESCE(NULLIF(TRIM(t.artist), ''), a.artist), a.album";
 
 #[tauri::command]
 fn list_album_tracks(app: AppHandle, album_id: i64) -> Result<Vec<TrackRow>, String> {
     let conn = open(&app)?;
     let mut stmt = conn
-        .prepare(
-            "SELECT id, album_id, path, title, track_no, disc_no, duration,
-                    codec, sample_rate, bit_depth, is_video, playable
-             FROM tracks WHERE album_id = ?1
-             ORDER BY disc_no, track_no, path COLLATE NOCASE",
-        )
+        .prepare(&format!(
+            "SELECT {TRACK_COLUMNS}
+             FROM tracks t JOIN albums a ON a.id = t.album_id WHERE t.album_id = ?1
+             ORDER BY t.disc_no, t.track_no, t.path COLLATE NOCASE"
+        ))
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(params![album_id], map_track_row)
@@ -1663,29 +1672,20 @@ fn map_track_row(r: &rusqlite::Row) -> rusqlite::Result<TrackRow> {
         bit_depth: r.get(9)?,
         is_video: r.get::<_, i64>(10)? != 0,
         playable: r.get::<_, i64>(11)? != 0,
+        artist: r.get(12)?,
+        album: r.get(13)?,
     })
 }
 
-/// Resolve a list of file paths back to library tracks (used to rebuild a
-/// persisted/imported playlist with fresh ids + album links after a rescan).
-/// Paths not in the library are simply absent from the result.
-#[tauri::command]
-fn tracks_by_paths(app: AppHandle, paths: Vec<String>) -> Result<Vec<TrackRow>, String> {
-    if paths.is_empty() {
-        return Ok(Vec::new());
-    }
-    let conn = open(&app)?;
-    let placeholders = vec!["?"; paths.len()].join(",");
-    let sql = format!(
-        "SELECT id, album_id, path, title, track_no, disc_no, duration, codec,
-                sample_rate, bit_depth, is_video, playable
-         FROM tracks WHERE path IN ({placeholders})"
-    );
-    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map(rusqlite::params_from_iter(paths.iter()), map_track_row)
-        .map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+/// The library track of each playlist entry, by its path or else its names;
+/// null for one this library doesn't have. Rebuilds a saved or opened playlist
+/// with fresh ids.
+#[tauri::command(async)]
+fn resolve_tracks(
+    app: AppHandle,
+    entries: Vec<relink::Entry>,
+) -> Result<Vec<Option<TrackRow>>, String> {
+    relink::find(&open(&app)?, &entries).map_err(|e| e.to_string())
 }
 
 // A track joined with its album's artist/album/year — the flat row the
@@ -3069,7 +3069,7 @@ pub fn run() {
             list_albums,
             list_elsewhere,
             list_album_tracks,
-            tracks_by_paths,
+            resolve_tracks,
             library_stats,
             list_all_tracks,
             refresh_catalogue,

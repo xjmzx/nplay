@@ -103,6 +103,21 @@ export interface Track {
   /** False when the audio backend has no decoder for this format (APE/WMA/
    *  WavPack/TAK) — known at scan time from the extension. */
   playable: boolean;
+  /** Its own artist, else its album's (the table view gives the album's). With
+   *  the album, what finds it again where its path is another. */
+  artist?: string | null;
+  album?: string | null;
+}
+
+/** What a saved playlist says of a track. Only the path is always known. */
+export interface TrackEntry {
+  path: string;
+  title: string;
+  artist?: string | null;
+  album?: string | null;
+  trackNo?: number | null;
+  discNo?: number | null;
+  duration: number | null;
 }
 
 export interface LibraryStats {
@@ -168,9 +183,10 @@ export function listAlbumTracks(albumId: number): Promise<Track[]> {
   return invoke("list_album_tracks", { albumId });
 }
 
-/** Resolve file paths back to library tracks (missing paths are omitted). */
-export function tracksByPaths(paths: string[]): Promise<Track[]> {
-  return invoke("tracks_by_paths", { paths });
+/** The library track of each entry, by its path or else its names; null for one
+ *  that isn't here. */
+export function resolveTracks(entries: TrackEntry[]): Promise<(Track | null)[]> {
+  return invoke("resolve_tracks", { entries });
 }
 
 /** Headline library counts (total tracks + how many can't be decoded). */

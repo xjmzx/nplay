@@ -273,11 +273,11 @@ function PlaylistImpl({
       <div className="relative flex-1 flex flex-col gap-1 bg-bg">
         {tracks.map((t, i) => {
             const active = t.id === currentTrackId;
-            const artist = albumById.get(t.albumId)?.artist ?? "";
+            const artist = albumById.get(t.albumId)?.artist ?? t.artist ?? "";
             const unplayable = t.playable === false;
             // No longer in the collection: resolveEntries fell back to a
-            // synthesized track (negative id) because its path wasn't in the
-            // rebuilt index — the file was moved or removed since last scan.
+            // synthesized track (negative id), as neither its path nor its names
+            // are in the index.
             const missing = t.id < 0;
             return (
               <div
@@ -329,7 +329,7 @@ function PlaylistImpl({
                 )}
                 title={
                   missing
-                    ? "Not in your library — moved or removed since the last scan. Use the broom to clear."
+                    ? "Not in your library. Use the broom to clear."
                     : unplayable
                       ? `${t.codec ?? "This format"} can't be decoded — will be skipped`
                       : undefined

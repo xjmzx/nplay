@@ -35,7 +35,7 @@ covers read via `lofty`.
   server.
 - **Now playing** — large cover art with title / artist / album, plus a
   real-time **spectrum visualiser** (`audio_spectrum`).
-- **Playlists** — a working playlist that auto-persists by path, with
+- **Playlists** — a working playlist that auto-persists by path and name, with
   Strawberry-compatible `.xspf` load / save and drag-reorder.
 - **Queue** — the current play order; click to jump.
 - **Tracklists** — a DJ mix with an `.ndj` file beside it shows which track is

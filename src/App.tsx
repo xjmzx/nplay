@@ -92,18 +92,19 @@ import {
   type CueLine,
   type CueMark,
   type Mix,
-  tracksByPaths,
+  resolveTracks,
   writeTextFile,
   type Album,
   type LibraryStats,
   type ScanProgress,
   type Track,
+  type TrackEntry,
   libraryCollections,
   librarySources,
   type LibraryCollection,
   type LibrarySource,
 } from "./lib/tauri";
-import { buildXspf, parseXspf, type XspfItem } from "./lib/xspf";
+import { buildXspf, parseXspf } from "./lib/xspf";
 import { Stars } from "./components/Stars";
 import { VersionChip } from "./components/VersionChip";
 
@@ -124,6 +125,7 @@ function loadTheme(): Theme {
   return v === "upleb" || v === "fizx" ? v : "mono";
 }
 const PLAYLIST_KEY = "nplay.playlist";
+const PLAYLIST_OLD_KEY = "nplay.playlist.paths";
 const PLAYLIST_SORT_KEY = "nplay.playlist.sort";
 const REPEAT_KEY = "nplay.repeat";
 const SHUFFLE_KEY = "nplay.shuffle";
@@ -149,23 +151,25 @@ function makeShuffleOrder(len: number, first: number): number[] {
   return order;
 }
 
-/** Minimal persisted playlist entry (path is the stable key). */
-interface SavedEntry {
-  path: string;
-  title: string;
-  duration: number | null;
+/** A track as a playlist saves it: the path finds it here, the names anywhere
+ *  else. An older nplay reads the same list, by its paths. */
+function toEntry(t: Track): TrackEntry {
+  const { path, title, artist, album, trackNo, discNo, duration } = t;
+  return { path, title, artist, album, trackNo, discNo, duration };
 }
 
 /** Build a Track from an entry the library couldn't resolve (file moved, or
  *  an .xspf pointing outside the library) so it still shows + plays by path. */
-function synthTrack(e: SavedEntry | XspfItem, i: number): Track {
+function synthTrack(e: TrackEntry, i: number): Track {
   return {
     id: -(i + 1),
     albumId: -1,
     path: e.path,
     title: e.title || e.path.split("/").pop() || e.path,
-    trackNo: null,
-    discNo: null,
+    trackNo: e.trackNo ?? null,
+    discNo: e.discNo ?? null,
+    artist: e.artist ?? null,
+    album: e.album ?? null,
     duration: e.duration ?? null,
     codec: null,
     sampleRate: null,
@@ -177,13 +181,10 @@ function synthTrack(e: SavedEntry | XspfItem, i: number): Track {
 
 /** Resolve persisted/imported entries to library Tracks (preserving order),
  *  synthesizing any the library doesn't know. */
-async function resolveEntries(
-  entries: Array<SavedEntry | XspfItem>,
-): Promise<Track[]> {
+async function resolveEntries(entries: TrackEntry[]): Promise<Track[]> {
   if (!entries.length) return [];
-  const found = await tracksByPaths(entries.map((e) => e.path));
-  const byPath = new Map(found.map((t) => [t.path, t]));
-  return entries.map((e, i) => byPath.get(e.path) ?? synthTrack(e, i));
+  const found = await resolveTracks(entries);
+  return entries.map((e, i) => found[i] ?? synthTrack(e, i));
 }
 
 function albumsById(albums: Album[]): Map<number, Album> {
@@ -191,10 +192,12 @@ function albumsById(albums: Album[]): Map<number, Album> {
 }
 
 /** The playing track after a scan, which numbers tracks and albums afresh: `row`
- *  is what its path resolves to now. If the library no longer has it, it plays
- *  on as it was, less its old ids, which may be another track's by now. */
+ *  is what it resolves to now. If its file is gone, or `row` is another file of
+ *  the same track, it plays on as it was, with the ids of `row`. */
 function relinkPlaying(cur: Track, row: Track): Track {
-  return row.id >= 0 ? row : { ...cur, id: row.id, albumId: row.albumId };
+  return row.id >= 0 && row.path === cur.path
+    ? row
+    : { ...cur, id: row.id, albumId: row.albumId };
 }
 
 /** Comparator for a playlist sort view. Album metadata (artist, album,
@@ -637,10 +640,10 @@ export default function App() {
       // The playing track is looked up again by path and set together with the
       // new albums, so it never shows the album that now has its old id.
       const playing = nowPlayingRef.current;
-      const row = playing && (await resolveEntries([playing]).catch(() => []))[0];
+      const row = playing && (await resolveEntries([toEntry(playing)]).catch(() => []))[0];
       setAlbums(list);
       setElsewhere(away);
-      if (row) setNowPlaying((cur) => (cur?.path === row.path ? relinkPlaying(cur, row) : cur));
+      if (row) setNowPlaying((cur) => (cur?.path === playing.path ? relinkPlaying(cur, row) : cur));
       // Set together: a remembered collection is dropped if it isn't listed
       // once the folders are known.
       Promise.all([librarySources().catch(() => []), libraryCollections().catch(() => [])]).then(
@@ -708,25 +711,22 @@ export default function App() {
       // Order/length are preserved, so the play position stays valid.
       if (manualOrder.length) {
         const reresolved = await resolveEntries(
-          manualOrder.map((t) => ({
-            path: t.path,
-            title: t.title,
-            duration: t.duration,
-          })),
+          manualOrder.map(toEntry),
         );
         setManualOrder(reresolved);
         // Keep the up-next cursor on the playing track across the rebuild
-        // (matched by path — ids may be reassigned), through the active sort
-        // view. Read now, not when the scan began: it may have moved on, to a
+        // (matched by path — ids may be reassigned, and the row's path too if
+        // its file was renamed), through the active sort view. Read now, not when the scan began: it may have moved on, to a
         // row that still had its old ids. Playback follows the path, so taking
         // the row's new ids does not interrupt it.
         const playing = nowPlayingRef.current;
         if (playing) {
           const view = derivePlaylistView(reresolved, sortKey, byId).tracks;
-          const at = view.findIndex((t) => t.path === playing.path);
+          const now = reresolved[manualOrder.findIndex((t) => t.path === playing.path)];
+          const at = now ? view.findIndex((t) => t.path === now.path) : -1;
           setIndex(at);
           if (at >= 0) {
-            setNowPlaying((cur) => (cur?.path === view[at].path ? relinkPlaying(cur, view[at]) : cur));
+            setNowPlaying((cur) => (cur?.path === playing.path ? relinkPlaying(cur, view[at]) : cur));
           }
         }
       }
@@ -954,16 +954,20 @@ export default function App() {
     [manualOrder, albumById, nowPlaying],
   );
 
-  // Auto-persist the working playlist by path, and restore it on launch
-  // (resolving paths back to fresh library tracks). `hydrated` gates the
+  // Auto-persist the working playlist, and restore it on launch (resolving its
+  // entries back to fresh library tracks). `hydrated` gates the
   // save effect so the initial empty render doesn't clobber saved data.
   const hydratedRef = useRef(false);
   useEffect(() => {
     (async () => {
       try {
         const raw = localStorage.getItem(PLAYLIST_KEY);
-        const entries = raw ? (JSON.parse(raw) as SavedEntry[]) : [];
+        const entries = raw ? (JSON.parse(raw) as TrackEntry[]) : [];
         if (Array.isArray(entries) && entries.length) {
+          // The list as it was before playlists had names, kept once.
+          if (raw && entries.every((e) => e.album === undefined) && !localStorage.getItem(PLAYLIST_OLD_KEY)) {
+            localStorage.setItem(PLAYLIST_OLD_KEY, raw);
+          }
           setManualOrder(await resolveEntries(entries));
         }
         // Restore the sort view too, so a relaunch reopens on the same order.
@@ -990,12 +994,7 @@ export default function App() {
   // curated arrangement always comes back on launch.
   useEffect(() => {
     if (!hydratedRef.current) return;
-    const entries: SavedEntry[] = manualOrder.map((t) => ({
-      path: t.path,
-      title: t.title,
-      duration: t.duration,
-    }));
-    localStorage.setItem(PLAYLIST_KEY, JSON.stringify(entries));
+    localStorage.setItem(PLAYLIST_KEY, JSON.stringify(manualOrder.map(toEntry)));
   }, [manualOrder]);
   useEffect(() => {
     if (!hydratedRef.current) return;
@@ -1057,18 +1056,12 @@ export default function App() {
       filters: [{ name: "XSPF playlist", extensions: ["xspf"] }],
     });
     if (!dest) return;
-    const items: XspfItem[] = playlist.map((t) => ({
-      path: t.path,
-      title: t.title,
-      artist: albumById.get(t.albumId)?.artist ?? "",
-      duration: t.duration ?? null,
-    }));
     try {
-      await writeTextFile(dest, buildXspf(items));
+      await writeTextFile(dest, buildXspf(playlist.map(toEntry)));
     } catch (e) {
       console.error("playlist save failed", e);
     }
-  }, [playlist, playlistDir, albumById]);
+  }, [playlist, playlistDir]);
 
   // Stop = eject. Unloads the track and returns to the "Nothing playing" state
   // the app opens in — the only other way out of playback is letting the queue

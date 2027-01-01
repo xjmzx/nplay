@@ -5,6 +5,24 @@ siblings (ndisc / ndisc.view / glmps), nplay is a local player and **not** a
 participant in the ndisc Nostr wire contract, so it tracks a single axis: this
 app's own semver, below.
 
+## 0.15.0 — 2027-01-01
+
+### Added
+
+- **A playlist finds its tracks by name when the path has changed**: on another
+  device, after a folder was renamed, or when a file was replaced by one in
+  another format. Artist, title and length must agree, or the release and track
+  number where no length is known. A doubtful fit is left as missing. A playlist
+  file that holds only paths is read by its folder and file names, and where the
+  artist's folder is another now, the release, number and title decide.
+- Saved playlist files also have the album and the track number, and name each
+  track's own artist instead of the album's.
+
+### Changed
+
+- The playlist kept between launches has those names too. The list as it was
+  before is kept beside it, once, and an older nplay can still read the new one.
+
 ## 0.14.0 — 2027-01-01
 
 ### Added
