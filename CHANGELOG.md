@@ -9,6 +9,16 @@ app's own semver, below.
 
 ### Added
 
+- **Phone: put releases on an Android phone over its cable, and take them off
+  again** (Linux). The phone button in the header shows what is on the phone and
+  how much room is left. Find a release there, or use the phone button on its
+  cover in Home. Nothing is copied or removed until you press Sync. nplay only
+  removes what it put there: music you copied yourself is listed and left alone.
+  A release with merged copies goes over as it is listed here. A sync that was
+  stopped leaves no broken tracks, and the next one finishes it.
+- **nplay on an Android phone**, built from this same code and not released yet.
+  "Save for a phone" in the version pop-up writes the discography and small
+  covers to one file for it, and My listening loads and saves there.
 - **Sync also carries stars, tracklists, playlists and the discography** between
   this computer and nplay on an Android phone. The Phone window shows first what
   the phone has changed. Both sides are merged as My listening does, and a
@@ -19,17 +29,14 @@ app's own semver, below.
 
 ## 0.17.0 — 2027-01-02
 
-### Added
+### Changed
 
-- **Phone: put releases on an Android phone over its cable, and take them off
-  again** (Linux). The phone button in the header shows what is on the phone and
-  how much room is left. Find a release there, or use the phone button on its
-  cover in Home. Nothing is copied or removed until you press Sync. nplay only
-  removes what it put there: music you copied yourself is listed and left alone.
-  A sync that was stopped leaves no broken tracks, and the next one finishes it.
-- **nplay on an Android phone**, built from this same code and not released yet.
-  "Save for a phone" in the version pop-up writes the discography and small
-  covers to one file for it, and My listening loads and saves there.
+- **Copies you merged in ndisc are one album here.** An album bought in two
+  places was listed once for each folder. Now it is listed once, with the copy
+  kept in ndisc, and from the other only the tracks that one lacks. No file is
+  touched, and a playlist that names a file left out still plays it. Needs
+  ndisc 0.29.0. A track is left out only if the kept copy has one of the same
+  title and length, or the same number and length; otherwise both are shown.
 
 ## 0.16.0 — 2027-01-01
 

@@ -139,7 +139,7 @@ pub fn place(inside: &Path) -> String {
 }
 
 /// The phone's storage ignores case.
-fn key(rel: &str) -> String {
+pub fn key(rel: &str) -> String {
     rel.nfc().collect::<String>().to_lowercase()
 }
 

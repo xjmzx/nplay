@@ -153,3 +153,45 @@ fn a_phone_that_shares_nothing_is_told_apart_from_none() {
     assert!(matches!(find(&b.0.join("shut")), Cable::Closed));
     assert!(matches!(find(&b.0.join("nothing")), Cable::None));
 }
+
+#[test]
+fn an_album_with_a_merged_copy_goes_over_as_it_is_listed() {
+    let top = std::env::temp_dir().join(format!("nplay-phone-copies-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&top);
+    let c = rusqlite::Connection::open_in_memory().unwrap();
+    c.execute_batch(crate::SCHEMA).unwrap();
+    let (kept, copy) = (top.join("main/A/X"), top.join("other/A/X (Deluxe)"));
+    let file = |dir: &Path, name: &str| {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join(name), name).unwrap();
+        dir.join(name).to_string_lossy().into_owned()
+    };
+    for (id, dir, into) in [(1, &kept, None), (2, &copy, Some(1))] {
+        c.execute(
+            "INSERT INTO albums (id, artist, album, dir, merged_into) VALUES (?1, 'A', 'X', ?2, ?3)",
+            rusqlite::params![id, dir.to_str(), into],
+        )
+        .unwrap();
+    }
+    for (album, path, spare) in [
+        (1, file(&kept, "01 One.mp3"), 0),
+        (1, file(&kept, "02 Mix.mp3"), 0),
+        (2, file(&copy, "01 One.mp3"), 1),
+        (2, file(&copy, "02 mix.mp3"), 0),
+        (2, file(&copy, "03 More.mp3"), 0),
+    ] {
+        c.execute("INSERT INTO tracks (album_id, title, path, spare) VALUES (?1, '', ?2, ?3)", rusqlite::params![album, path, spare]).unwrap();
+    }
+    c.execute("UPDATE albums SET cover_path = ?1 WHERE id = 2", [file(&copy, "cover.jpg")]).unwrap();
+    let source = |n: &str| crate::LibrarySource {
+        name: n.into(), path: top.join(n).to_string_lossy().into_owned(), primary: n == "main", exists: true, covers: None,
+    };
+    let dir = kept.to_string_lossy().into_owned();
+    let got = crate::phone_albums(&c, &[source("main"), source("other")], &[dir]).unwrap().remove(0).1.unwrap();
+    let paths: Vec<_> = got.files.iter().map(|f| f.1.path.as_str()).collect();
+    assert_eq!(got.rel, "A/X");
+    // Neither "02" is taken for the other, and the phone ignores case.
+    assert_eq!(paths, ["A/X/01 One.mp3", "A/X/02 Mix.mp3", "A/X/02 mix (2).mp3", "A/X/03 More.mp3", "A/X/cover.jpg"]);
+    assert_eq!(got.files[2].0, copy.join("02 mix.mp3"));
+    let _ = fs::remove_dir_all(&top);
+}

@@ -16,7 +16,7 @@ use crate::owned::{keys_of, normalize_field, Key};
 use crate::{map_track_row, TrackRow, TRACK_COLUMNS};
 
 /// Lengths of one recording differ this much between files at most, in seconds.
-const SAME_LENGTH: f64 = 2.0;
+pub const SAME_LENGTH: f64 = 2.0;
 
 /// What a saved entry says of its track. Older ones have a path and a title;
 /// those from another player may have the path alone.
@@ -59,7 +59,7 @@ fn is_video(path: &str) -> bool {
 
 /// Two names alike. One made of signs only, such as "!!!", has nothing left to
 /// compare once they are taken out, so it is compared as written.
-fn alike(a: &str, b: &str) -> bool {
+pub fn alike(a: &str, b: &str) -> bool {
     let (x, y) = (normalize_field(a), normalize_field(b));
     if x.is_empty() || y.is_empty() {
         let raw = |s: &str| s.trim().to_lowercase();
@@ -69,7 +69,7 @@ fn alike(a: &str, b: &str) -> bool {
 }
 
 /// `01 Untold`, `1-01 Untold`, `01. Untold`: the numbers, and the title.
-fn split_number(stem: &str) -> (Option<i64>, Option<i64>, &str) {
+pub fn split_number(stem: &str) -> (Option<i64>, Option<i64>, &str) {
     let digits = |s: &str| s.len() - s.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     let n = digits(stem);
     if n == 0 || n > 3 {
@@ -190,7 +190,7 @@ pub fn find(conn: &Connection, entries: &[Entry]) -> rusqlite::Result<Vec<Option
     let mut by_title: HashMap<String, Vec<usize>> = HashMap::new();
     let mut stmt = conn.prepare(&format!(
         "SELECT {TRACK_COLUMNS}, a.artist AS album_artist, t.artist AS own_artist
-           FROM tracks t JOIN albums a ON a.id = t.album_id ORDER BY t.path"
+           FROM tracks t JOIN albums a ON a.id = t.album_id ORDER BY t.spare, t.path"
     ))?;
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
@@ -236,7 +236,8 @@ pub fn find(conn: &Connection, entries: &[Entry]) -> rusqlite::Result<Vec<Option
         } else {
             w.keys.iter().filter_map(|k| by_key.get(k)).flatten().copied().collect()
         };
-        // Of equals the first by path, so that it is the same one every time.
+        // Of equals one that is shown in its album, then the first by path, so that
+        // it is the same one every time.
         let best = some.into_iter().filter_map(|c| Some((fit(&w, &all[c])?, std::cmp::Reverse(c)))).max();
         let best = best.map(|(_, c)| c.0).or_else(|| under_another_artist(&w, &all, &by_title));
         found[i] = best.map(|c| all[c].row.clone());

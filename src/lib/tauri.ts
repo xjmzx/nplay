@@ -29,6 +29,9 @@ export interface Album {
   /** False for a release ndisc lists that has no music on this device: it can
    *  be looked at, not played or queued. Its id is negative. */
   here: boolean;
+  /** Ids of the albums shown as part of this one: other copies, merged into it
+   *  in ndisc. */
+  copies: number[];
 }
 
 /** What ndisc draws on a release's cover: medium ring, source dot (colour or

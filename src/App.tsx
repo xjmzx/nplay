@@ -208,7 +208,8 @@ async function resolveEntries(entries: TrackEntry[]): Promise<Track[]> {
 }
 
 function albumsById(albums: Album[]): Map<number, Album> {
-  return new Map(albums.map((a) => [a.id, a]));
+  // By its copies' ids too: a track queued before they were merged has those.
+  return new Map(albums.flatMap((a) => [a.id, ...a.copies].map((id) => [id, a] as const)));
 }
 
 /** The playing track after a scan, which numbers tracks and albums afresh: `row`
@@ -229,7 +230,7 @@ function makePlaylistCmp(
 ): (a: Track, b: Track) => number {
   const meta = (t: Track) => albumById.get(t.albumId);
   const byAlbumTrack = (a: Track, b: Track) =>
-    (a.discNo ?? 0) - (b.discNo ?? 0) ||
+    (a.discNo ?? 1) - (b.discNo ?? 1) ||
     (a.trackNo ?? 0) - (b.trackNo ?? 0) ||
     a.title.localeCompare(b.title);
   return (a, b) => {
