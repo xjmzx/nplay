@@ -186,10 +186,22 @@ impl Store for Folder {
     }
 
     /// `df`, because the desktop's folder for a cable tells nothing else.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "macos")))]
     fn free(&self) -> Option<u64> {
         let out = std::process::Command::new("df").args(["-B1", "--output=avail"]).arg(&self.0).output().ok()?;
         String::from_utf8_lossy(&out.stdout).lines().nth(1)?.trim().parse().ok()
+    }
+
+    /// macOS's own `df` doesn't know those options.
+    #[cfg(target_os = "macos")]
+    fn free(&self) -> Option<u64> {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(self.0.as_os_str().as_bytes()).ok()?;
+        // SAFETY: a zeroed statfs is a valid one to be filled in, and `path` ends in a nul.
+        unsafe {
+            let mut s: libc::statfs = std::mem::zeroed();
+            (libc::statfs(path.as_ptr(), &mut s) == 0).then(|| s.f_bavail * u64::from(s.f_bsize))
+        }
     }
 
     #[cfg(target_os = "android")]
