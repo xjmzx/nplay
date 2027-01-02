@@ -6,17 +6,14 @@ import {
   PHONE,
   deviceName,
   loadListening,
-  readTextFile,
   readable,
   saveListening,
   writeTo,
-  type ChosenPlaylist,
   type ListeningItem,
   type ListeningOutcome,
 } from "../lib/tauri";
-import { parseXspf } from "../lib/xspf";
+import { keepPaths, readChosen, storedPaths } from "../lib/travel";
 
-const CHOSEN_KEY = "nplay.listening.playlists";
 const SAVED_KEY = "nplay.listening.saved";
 const LOADED_KEY = "nplay.listening.loaded";
 
@@ -25,38 +22,6 @@ const MAIN = "px-3 py-1.5 text-xs bg-accent/20 text-accent hover:bg-accent/30 di
 
 const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-
-function storedPaths(): string[] {
-  try {
-    const v: unknown = JSON.parse(localStorage.getItem(CHOSEN_KEY) ?? "[]");
-    return Array.isArray(v) ? v.filter((p): p is string => typeof p === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-/** Choose a playlist to travel, as saving one on a phone does. */
-export function takeAlong(path: string) {
-  const paths = storedPaths();
-  if (!paths.includes(path)) localStorage.setItem(CHOSEN_KEY, JSON.stringify([...paths, path]));
-}
-
-/** The chosen playlists as they are now, and the ones that can't be read. */
-async function readChosen(paths: string[]): Promise<{ lists: ChosenPlaylist[]; lost: string[] }> {
-  const lists: ChosenPlaylist[] = [];
-  const lost: string[] = [];
-  for (const path of paths) {
-    try {
-      const text = await readTextFile(path);
-      const entries = parseXspf(text);
-      if (entries.length) lists.push({ path, text, entries });
-      else lost.push(path);
-    } catch {
-      lost.push(path);
-    }
-  }
-  return { lists, lost };
-}
 
 const WHY = {
   noBase: "the two lists differ, and nplay can't tell which is newer",
@@ -92,20 +57,22 @@ function says(i: ListeningItem, playlist: boolean): string {
   }
 }
 
-const quiet = (i: ListeningItem) => i.what === "same" || i.what === "older";
+export const quiet = (i: ListeningItem) => i.what === "same" || i.what === "older";
 
-function Items({
+export function Items({
   title,
   items,
   playlist = false,
   choices,
   onChoose,
+  from = "the file",
 }: {
   title: string;
   items: ListeningItem[];
   playlist?: boolean;
   choices?: Record<string, string>;
   onChoose?: (key: string, pick: string) => void;
+  from?: string;
 }) {
   // A phone holds few of the mixes, so the others are only counted.
   const away = PHONE ? items.filter((i) => i.what === "waiting").length : 0;
@@ -126,7 +93,7 @@ function Items({
               <div className="mt-1 flex flex-wrap gap-1" role="group" aria-label={`Which list for ${i.name}`}>
                 {[
                   ["mine", `Keep this device's (${timed(i.mine)})`],
-                  ["theirs", `Use the file's (${timed(i.theirs)})`],
+                  ["theirs", `Use ${from}'s (${timed(i.theirs)})`],
                   ["", "Decide later"],
                 ].map(([pick, label]) => {
                   const on = (choices?.[i.key] ?? "") === pick;
@@ -178,7 +145,7 @@ export function Listening({
   const [choices, setChoices] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    localStorage.setItem(CHOSEN_KEY, JSON.stringify(paths));
+    keepPaths(paths);
   }, [paths]);
 
   useEffect(() => {

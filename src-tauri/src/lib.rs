@@ -14,9 +14,11 @@ mod file_decoder;
 mod listening;
 mod merge;
 mod owned;
+mod phone;
 mod place;
 mod relink;
 mod shape;
+mod share;
 mod stars;
 mod tools;
 
@@ -1621,6 +1623,7 @@ fn artist_from_path(dir: &Path, root: &Path) -> String {
 #[serde(rename_all = "camelCase")]
 struct AlbumRow {
     id: i64,
+    dir: String,
     artist: String,
     album: String,
     year: Option<i64>,
@@ -1645,7 +1648,7 @@ fn list_albums(app: AppHandle) -> Result<Vec<AlbumRow>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT id, artist, album, year, track_count, has_video, cover_path, label,
-                    COALESCE(source, ?1), mark, collections
+                    COALESCE(source, ?1), mark, collections, dir
              FROM albums
              ORDER BY artist COLLATE NOCASE, year, album COLLATE NOCASE",
         )
@@ -1669,6 +1672,7 @@ fn list_albums(app: AppHandle) -> Result<Vec<AlbumRow>, String> {
                     .get::<_, Option<String>>(10)?
                     .and_then(|c| serde_json::from_str(&c).ok())
                     .unwrap_or_default(),
+                dir: r.get(11)?,
                 here: true,
             })
         })
@@ -2300,6 +2304,194 @@ async fn load_listening(
         listening::load(c, &file, &playlists, &choices, &places, run)
     })
     .await
+}
+
+/// What the Phone window shows (phone.rs).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PhoneLook {
+    /// "none", "closed" (plugged in, sharing nothing) or "open".
+    cable: &'static str,
+    free: Option<u64>,
+    albums: Vec<phone::OnPhone>,
+    wanted: Vec<phone::Wanted>,
+}
+
+/// Where GNOME opens a phone.
+fn phone_mounts() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_default().join("gvfs")
+}
+
+fn phone_free(music: &Path) -> Option<u64> {
+    let out = std::process::Command::new("df").args(["-B1", "--output=avail"]).arg(music).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).lines().nth(1)?.trim().parse().ok()
+}
+
+/// The albums in these folders: their audio, and the cover beside it. `None`
+/// for one the library doesn't have, or whose files aren't there now.
+fn phone_albums(
+    conn: &Connection,
+    sources: &[LibrarySource],
+    dirs: &[String],
+) -> Result<Vec<(String, Option<phone::Album>)>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT t.path, a.cover_path FROM tracks t JOIN albums a ON a.id = t.album_id
+             WHERE a.dir = ?1 AND t.is_video = 0 ORDER BY t.path",
+        )
+        .map_err(|e| e.to_string())?;
+    dirs.iter()
+        .map(|dir| {
+            let rows = stmt
+                .query_map([dir], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))
+                .and_then(|r| r.collect::<Result<Vec<_>, _>>())
+                .map_err(|e| e.to_string())?;
+            let cover = rows.first().and_then(|r| r.1.clone()).filter(|c| Path::new(c).starts_with(dir));
+            let album = source_for_path(sources, dir).and_then(|s| {
+                let inside = |p: &str| Some(phone::place(Path::new(p).strip_prefix(&s.path).ok()?));
+                let files = rows
+                    .iter()
+                    .map(|r| &r.0)
+                    .chain(cover.iter())
+                    .map(|p| {
+                        let size = fs::metadata(p).ok()?.len();
+                        Some((PathBuf::from(p), phone::Put { path: inside(p)?, size }))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let rel = inside(dir).filter(|r| !r.is_empty() && !rows.is_empty())?;
+                Some(phone::Album { rel, files })
+            });
+            Ok((dir.clone(), album))
+        })
+        .collect()
+}
+
+#[tauri::command(async)]
+fn phone_look(app: AppHandle, add: Vec<String>) -> Result<PhoneLook, String> {
+    let none = |cable| PhoneLook { cable, free: None, albums: vec![], wanted: vec![] };
+    let music = match phone::find(&phone_mounts()) {
+        phone::Cable::None => return Ok(none("none")),
+        phone::Cable::Closed => return Ok(none("closed")),
+        phone::Cable::Open(m) => m,
+    };
+    let add = phone_albums(&open(&app)?, &library_sources_for(&app), &add)?;
+    Ok(PhoneLook {
+        cable: "open",
+        free: phone_free(&music),
+        albums: phone::on_phone(&music)?,
+        wanted: phone::wanted(&music, &add)?,
+    })
+}
+
+static PHONE_STOP: AtomicBool = AtomicBool::new(false);
+static PHONE_BUSY: Mutex<()> = Mutex::new(());
+
+/// Emits `phone-progress` ({album, done, total} in bytes) as it copies.
+#[tauri::command(async)]
+fn phone_sync(app: AppHandle, add: Vec<String>, remove: Vec<String>) -> Result<phone::Done, String> {
+    let _one = PHONE_BUSY.try_lock().map_err(|_| "A sync is already running.".to_string())?;
+    PHONE_STOP.store(false, Ordering::Relaxed);
+    let phone::Cable::Open(music) = phone::find(&phone_mounts()) else {
+        return Err("The phone isn't connected any more.".into());
+    };
+    let found = phone_albums(&open(&app)?, &library_sources_for(&app), &add)?;
+    let total: u64 = phone::wanted(&music, &found)?.iter().filter(|w| w.what == "add").map(|w| w.bytes).sum();
+    let albums: Vec<phone::Album> = found.into_iter().filter_map(|(_, a)| a).collect();
+    let mut done = 0;
+    phone::sync(&music, phone_free(&music), &albums, &remove, &mut |i, n| {
+        done += n;
+        let _ = app.emit(
+            "phone-progress",
+            serde_json::json!({ "album": albums[i].rel, "done": done, "total": total }),
+        );
+        !PHONE_STOP.load(Ordering::Relaxed)
+    })
+}
+
+/// On a phone: leave its listening in `dir` for the computer (share.rs).
+#[tauri::command]
+async fn share_leave(app: AppHandle, dir: String, playlists: Vec<listening::Chosen>) -> Result<(), String> {
+    with_library(app, move |c| share::leave(c, Path::new(&dir), &suite_shared_dir()?, &playlists)).await
+}
+
+/// On a phone: take in what the computer left in `dir`.
+#[tauri::command]
+async fn share_take(app: AppHandle, dir: String, playlists: Vec<listening::Chosen>) -> Result<Option<share::Taken>, String> {
+    // On a computer this would replace ndisc's own files.
+    if !cfg!(target_os = "android") {
+        return Err("only on a phone".into());
+    }
+    let (places, small) = (listening_places(&app)?, small_covers_dir(&app)?);
+    with_library(app, move |c| share::take(c, Path::new(&dir), &suite_shared_dir()?, &small, &places, &playlists)).await
+}
+
+/// nplay's folder on the phone at the other end of the cable.
+fn share_dir() -> Result<PathBuf, String> {
+    let phone::Cable::Open(music) = phone::find(&phone_mounts()) else {
+        return Err("The phone isn't connected any more.".into());
+    };
+    Ok(music.parent().unwrap_or(&music).join(share::FOLDER))
+}
+
+#[tauri::command]
+async fn share_look(app: AppHandle, playlists: Vec<listening::Chosen>) -> Result<share::Look, String> {
+    let places = listening_places(&app)?;
+    let keep = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("phone-listening.json");
+    with_library(app, move |c| share::look(c, &share_dir()?, &suite_shared_dir()?, &keep, &places, &playlists)).await
+}
+
+#[tauri::command]
+async fn share_send(app: AppHandle, playlists: Vec<listening::Chosen>) -> Result<bool, String> {
+    with_library(app, move |c| share::send(c, &share_dir()?, &suite_shared_dir()?, &playlists)).await
+}
+
+/// Send the discography with small covers. False if it was stopped.
+#[tauri::command]
+async fn share_send_discography(app: AppHandle) -> Result<bool, String> {
+    let sources = library_sources_for(&app);
+    let made = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("phone-discography.json");
+    let to = app.clone();
+    with_library(app, move |c| {
+        let _one = PHONE_BUSY.try_lock().map_err(|_| "A sync is already running.".to_string())?;
+        PHONE_STOP.store(false, Ordering::Relaxed);
+        let (dir, shared) = (share_dir()?, suite_shared_dir()?);
+        let tell = |album: &str, done: u64, total: u64| {
+            let _ = to.emit("phone-progress", serde_json::json!({ "album": album, "done": done, "total": total }));
+        };
+        tell("Making small covers for the discography…", 0, 0);
+        apply_catalogue(c, &sources)?;
+        apply_cover_marks(c, &sources)?;
+        let stamp = share::stamp(&shared).ok_or("ndisc hasn't written a discography here yet")?;
+        carry::save(c, &shared, &sources, &made, carry::small_jpeg)?;
+        let total = phone::size(&made).unwrap_or(0);
+        let name = format!("{}{}.json", share::DISCOGRAPHY, stamp.hash);
+        let mut done = 0;
+        let sent = phone::copy(&made, &dir.join(&name), total, &mut |n| {
+            done += n;
+            tell("Discography", done, total);
+            !PHONE_STOP.load(Ordering::Relaxed)
+        });
+        let _ = fs::remove_file(&made);
+        match sent {
+            Ok(()) => {
+                share::clear(&dir, share::DISCOGRAPHY, Some(&name));
+                Ok(true)
+            }
+            Err(e) if e == phone::STOPPED => Ok(false),
+            Err(e) => Err(e),
+        }
+    })
+    .await
+}
+
+#[tauri::command(async)]
+fn share_ask_for_scan() -> Result<(), String> {
+    share::ask_for_scan(&share_dir()?)
+}
+
+#[tauri::command]
+fn phone_stop() {
+    PHONE_STOP.store(true, Ordering::Relaxed);
 }
 
 /// The playlists in nplay's own folder: where a phone keeps them.
@@ -3262,6 +3454,15 @@ pub fn run() {
             set_cue_star,
             list_stars,
             save_listening,
+            phone_look,
+            phone_sync,
+            phone_stop,
+            share_leave,
+            share_take,
+            share_look,
+            share_send,
+            share_send_discography,
+            share_ask_for_scan,
             own_playlists,
             keep_playlist,
             save_discography,

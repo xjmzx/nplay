@@ -21,7 +21,7 @@ pub struct Version {
 pub const PAST: usize = 8;
 
 /// FNV-1a, 128 bits: the same on every device, and nobody is out to forge one.
-fn id_of(parts: &[&str]) -> String {
+pub fn id_of(parts: &[&str]) -> String {
     let mut h: u128 = 0x6c62272e07bb014262b821756295c58d;
     for p in parts {
         for b in p.bytes().chain([0]) {

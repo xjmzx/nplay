@@ -5,6 +5,32 @@ siblings (ndisc / ndisc.view / glmps), nplay is a local player and **not** a
 participant in the ndisc Nostr wire contract, so it tracks a single axis: this
 app's own semver, below.
 
+## 0.18.0 — 2027-01-02
+
+### Added
+
+- **Sync also carries stars, tracklists, playlists and the discography** between
+  this computer and nplay on an Android phone. The Phone window shows first what
+  the phone has changed. Both sides are merged as My listening does, and a
+  question is asked only here. The discography and its small covers go over when
+  the phone's copy is older. Nothing is sent again that hasn't changed.
+- nplay on the phone takes these in by itself while it is open, and scans when
+  music was added or removed.
+
+## 0.17.0 — 2027-01-02
+
+### Added
+
+- **Phone: put releases on an Android phone over its cable, and take them off
+  again** (Linux). The phone button in the header shows what is on the phone and
+  how much room is left. Find a release there, or use the phone button on its
+  cover in Home. Nothing is copied or removed until you press Sync. nplay only
+  removes what it put there: music you copied yourself is listed and left alone.
+  A sync that was stopped leaves no broken tracks, and the next one finishes it.
+- **nplay on an Android phone**, built from this same code and not released yet.
+  "Save for a phone" in the version pop-up writes the discography and small
+  covers to one file for it, and My listening loads and saves there.
+
 ## 0.16.0 — 2027-01-01
 
 ### Added

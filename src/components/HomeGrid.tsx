@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { Film, Play, Plus } from "lucide-react";
+import { Film, Play, Plus, Smartphone } from "lucide-react";
 import { COLLECTION_DND } from "../lib/dnd";
 import { matches, searchKey } from "../lib/search";
 import { fileSrc, listAlbumTracks, type Album, type Track } from "../lib/tauri";
@@ -44,6 +44,10 @@ interface HomeGridProps {
   /** Album of the track playing now, outlined in the grid. */
   currentAlbumId: number | null;
   size: HomeSize;
+  /** Folders of the albums waiting to go on the phone. */
+  phoneAdds?: string[];
+  /** Where there is a cable to put them there with. Must be stable. */
+  onPhone?: (album: Album) => void;
 }
 
 // Memoized for the same reason as LibraryTree: keep the cover grid out of the
@@ -57,6 +61,8 @@ function HomeGridImpl({
   onAddToPlaylist,
   currentAlbumId,
   size,
+  phoneAdds,
+  onPhone,
 }: HomeGridProps) {
   const items = useMemo(() => {
     const f = searchKey(filter.trim());
@@ -139,6 +145,8 @@ function HomeGridImpl({
                   size={size}
                   onPlay={() => withTracks(al.id, (t) => onPlay(t, 0))}
                   onAdd={() => withTracks(al.id, onAddToPlaylist)}
+                  forPhone={phoneAdds?.includes(al.dir)}
+                  onPhone={onPhone && (() => onPhone(al))}
                 />
               </YearCell>
             );
@@ -156,12 +164,17 @@ function Tile({
   size,
   onPlay,
   onAdd,
+  forPhone,
+  onPhone,
 }: {
   album: Album;
   playing: boolean;
   size: HomeSize;
   onPlay: () => void;
   onAdd: () => void;
+  /** Waiting to go on the phone. */
+  forPhone?: boolean;
+  onPhone?: () => void;
 }) {
   const [broken, setBroken] = useState(false);
   const cover = album.coverPath && !broken ? album.coverPath : null;
@@ -258,6 +271,21 @@ function Tile({
         >
           <Plus size={14} />
         </button>
+        {onPhone && (
+          <button
+            onClick={onPhone}
+            title={forPhone ? "Don't put on phone" : "Put on phone"}
+            aria-label={`Put ${album.album} on phone`}
+            aria-pressed={!!forPhone}
+            className={
+              "absolute bottom-1.5 right-8 p-1 rounded bg-bg/70 hover:text-accent transition-opacity " +
+              "opacity-0 group-hover:opacity-100 " +
+              (forPhone ? "text-accent" : "text-fg/80")
+            }
+          >
+            <Smartphone size={14} />
+          </button>
+        )}
         </>)}
       </div>
     </div>

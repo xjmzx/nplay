@@ -63,6 +63,7 @@ import {
   audioSeek,
   audioSetVolume,
   audioStatus,
+  CABLE,
   PHONE,
   loadDiscography,
   readable,
@@ -112,8 +113,11 @@ import {
   type LibrarySource,
 } from "./lib/tauri";
 import { buildXspf, parseXspf } from "./lib/xspf";
-import { Listening, takeAlong } from "./components/Listening";
+import { Listening } from "./components/Listening";
+import { takeAlong } from "./lib/travel";
+import { useSharing } from "./lib/sharing";
 import { PhonePlaylists } from "./components/PhonePlaylists";
+import { PhoneWindow } from "./components/PhoneWindow";
 import { Stars } from "./components/Stars";
 import { VersionChip } from "./components/VersionChip";
 
@@ -136,6 +140,7 @@ function loadTheme(): Theme {
 const PLAYLIST_KEY = "nplay.playlist";
 const PLAYLIST_OLD_KEY = "nplay.playlist.paths";
 const PLAYLIST_FILE_KEY = "nplay.playlist.file";
+const PHONE_ADDS_KEY = "nplay.phone.add";
 const PLAYLIST_SORT_KEY = "nplay.playlist.sort";
 const REPEAT_KEY = "nplay.repeat";
 const SHUFFLE_KEY = "nplay.shuffle";
@@ -335,6 +340,21 @@ export default function App() {
   const [progress, setProgress] = useState<ScanProgress | null>(null);
   const [healthOpen, setHealthOpen] = useState(false);
   const [starsOpen, setStarsOpen] = useState(false);
+  const [phoneOpen, setPhoneOpen] = useState(false);
+  // The folders of the albums waiting to go on the phone.
+  const [phoneAdds, setPhoneAdds] = useState<string[]>(() => {
+    try {
+      const v: unknown = JSON.parse(localStorage.getItem(PHONE_ADDS_KEY) ?? "[]");
+      return Array.isArray(v) ? v.filter((d) => typeof d === "string") : [];
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => localStorage.setItem(PHONE_ADDS_KEY, JSON.stringify(phoneAdds)), [phoneAdds]);
+  const togglePhoneAdd = useCallback(
+    (a: Album) => setPhoneAdds((d) => (d.includes(a.dir) ? d.filter((x) => x !== a.dir) : [...d, a.dir])),
+    [],
+  );
   const lastScannedAt = stats?.lastScannedAt ?? null;
 
   // The playlist IS the play queue: `index` points at the track playing
@@ -581,6 +601,8 @@ export default function App() {
   const [listeningOpen, setListeningOpen] = useState(false);
   // Bumped when a file of my listening was loaded: the tracklist may be new.
   const [listeningVersion, setListeningVersion] = useState(0);
+  // Bumped when a tracklist or playlist was saved here, for the computer.
+  const [leaveVersion, setLeaveVersion] = useState(0);
   const sheetEdit = lyricsEdit !== null || ndjEdit !== null;
   const hasSheet = sheetEdit || lyrics !== null || ndj !== null;
   const lyricsOpen = sheetEdit || (hasSheet && !lyricsCollapsed);
@@ -594,6 +616,7 @@ export default function App() {
   const saveNdj = async (track: string, text: string) => {
     await saveTrackNdj(track, text);
     setNdj((was) => (was?.track === track ? { track, text } : was));
+    setLeaveVersion((v) => v + 1);
   };
   const saveNdjEdit = async (text: string) => {
     if (!ndjEdit) return;
@@ -608,6 +631,7 @@ export default function App() {
       setLyricsCollapsed(false);
     }
     setNdjEdit(null);
+    setLeaveVersion((v) => v + 1);
   };
   useEffect(() => {
     setNdj(null);
@@ -755,6 +779,21 @@ export default function App() {
     }
   }
 
+  const listeningBusy =
+    marking || ndjEdit
+      ? "A tracklist is being edited. Finish that before loading."
+      : scanning
+        ? "The library is being scanned. Wait for that before loading."
+        : null;
+  /** With the playlist files that were written over. */
+  function listeningLoaded(replaced: string[]) {
+    setStarVersion((v) => v + 1);
+    setListeningVersion((v) => v + 1);
+    // The open playlist is no longer what its file holds: don't offer to save
+    // over it.
+    if (playlistFile && replaced.includes(playlistFile)) setPlaylistFile(null);
+  }
+
   async function doScan() {
     setScanning(true);
     setScanError(null);
@@ -799,6 +838,18 @@ export default function App() {
       setProgress(null);
     }
   }
+
+  useSharing({
+    busy: marking || ndjEdit !== null || scanning,
+    changed: `${starVersion} ${listeningVersion} ${leaveVersion} ${albums.length}`,
+    onTaken: (t) => {
+      if (t.listening) listeningLoaded(t.replaced);
+      if (t.error) setScanError(t.error);
+      if (t.discography) setShowElsewhere(true);
+      if (t.scan) void doScan();
+      else if (t.discography) void refreshAlbums(true);
+    },
+  });
 
   async function chooseRoot() {
     const picked = await open({ directory: true, defaultPath: musicRoot });
@@ -1132,6 +1183,7 @@ export default function App() {
   async function savePhonePlaylist(name: string) {
     const path = await keepPlaylist(name, buildXspf(playlist.map(toEntry), name));
     takeAlong(path);
+    setLeaveVersion((v) => v + 1);
     setPlaylistFile(path);
   }
 
@@ -1815,6 +1867,19 @@ export default function App() {
           >
             <Star size={14} />
           </button>
+          {CABLE && (
+            <button
+              onClick={() => setPhoneOpen(true)}
+              title={phoneAdds.length ? `Phone: ${phoneAdds.length} to add` : "Phone: add and remove releases"}
+              aria-label="Phone"
+              className={cn(hdrBtn, "relative")}
+            >
+              <Smartphone size={14} />
+              {phoneAdds.length > 0 && (
+                <span className="absolute top-0 right-0.5 text-[9px] leading-tight text-fg/80">{phoneAdds.length}</span>
+              )}
+            </button>
+          )}
           <span className="w-px h-6 bg-surface shrink-0 mx-2 max-sm:mx-0" aria-hidden="true" />
           <div className="inline-flex gap-1">
             <ToolbarIconButton
@@ -1880,6 +1945,8 @@ export default function App() {
               onAddToPlaylist={addToPlaylist}
               currentAlbumId={current?.albumId ?? null}
               size={homeSize}
+              phoneAdds={phoneAdds}
+              onPhone={CABLE ? togglePhoneAdd : undefined}
             />
           )}
         </Section>
@@ -2217,6 +2284,16 @@ export default function App() {
         }
       />
 
+      {phoneOpen && (
+        <PhoneWindow
+          albums={albums}
+          add={phoneAdds}
+          setAdd={setPhoneAdds}
+          busy={listeningBusy}
+          onLoaded={listeningLoaded}
+          onClose={() => setPhoneOpen(false)}
+        />
+      )}
       {starsOpen && (
         <Stars
           onClose={() => setStarsOpen(false)}
@@ -2241,22 +2318,10 @@ export default function App() {
       )}
       {listeningOpen && (
         <Listening
-          busy={
-            marking || ndjEdit
-              ? "A tracklist is being edited. Finish that before loading."
-              : scanning
-                ? "The library is being scanned. Wait for that before loading."
-                : null
-          }
+          busy={listeningBusy}
           playlistDir={playlistDir}
           onClose={() => setListeningOpen(false)}
-          onLoaded={(replaced) => {
-            setStarVersion((v) => v + 1);
-            setListeningVersion((v) => v + 1);
-            // The open playlist is no longer what its file holds: don't offer
-            // to save over it.
-            if (playlistFile && replaced.includes(playlistFile)) setPlaylistFile(null);
-          }}
+          onLoaded={listeningLoaded}
         />
       )}
       <Health

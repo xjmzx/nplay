@@ -77,6 +77,18 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
     activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
       ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "file"
 
+  /** The folder a computer reaches over the cable (share.rs). */
+  @Command
+  @Suppress("DEPRECATION")
+  fun shared(invoke: Invoke) {
+    val dir = activity.externalMediaDirs.firstOrNull { it != null }
+    if (dir == null) invoke.reject("the phone's storage isn't there")
+    else {
+      dir.mkdirs()
+      invoke.resolve(JSObject().apply { put("path", dir.path) })
+    }
+  }
+
   private fun outgoingFile() = File(activity.cacheDir, "outgoing")
 
   /** Where to write a file that `deliver` then puts where the person chose. */

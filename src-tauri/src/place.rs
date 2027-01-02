@@ -189,7 +189,7 @@ pub fn keep_elsewhere(
 
 pub fn list_elsewhere(conn: &Connection) -> rusqlite::Result<Vec<AlbumRow>> {
     conn.prepare(
-        "SELECT id, artist, album, year, cover_path, label, source, mark, collections
+        "SELECT id, artist, album, year, cover_path, label, source, mark, collections, dir
            FROM elsewhere
           ORDER BY artist COLLATE NOCASE, year, album COLLATE NOCASE",
     )?
@@ -207,6 +207,7 @@ pub fn list_elsewhere(conn: &Connection) -> rusqlite::Result<Vec<AlbumRow>> {
             source: r.get(6)?,
             mark: json(7)?.and_then(|m| serde_json::from_str(&m).ok()),
             collections: json(8)?.and_then(|c| serde_json::from_str(&c).ok()).unwrap_or_default(),
+            dir: r.get(9)?,
             here: false,
         })
     })?

@@ -7,6 +7,8 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 
 export interface Album {
   id: number;
+  /** Its folder. Stays the same when a scan gives it another id. */
+  dir: string;
   artist: string;
   album: string;
   year: number | null;
@@ -517,6 +519,83 @@ export async function writeTo(dest: string, write: (path: string) => Promise<voi
   const { path } = await player<{ path: string }>("outgoing");
   await write(path);
   return (await player<{ name: string }>("deliver", { uri: dest })).name;
+}
+
+/** Whether this nplay can manage a phone over the cable: Linux opens one as a
+ *  folder. (Android calls itself Linux too.) */
+export const CABLE = !PHONE && /Linux/.test(navigator.userAgent);
+
+export interface PhoneLook {
+  /** "closed": plugged in, but sharing no files. */
+  cable: "none" | "closed" | "open";
+  free: number | null;
+  albums: { rel: string; tracks: number; bytes: number; ours: boolean; missing: number }[];
+  wanted: { dir: string; rel: string; bytes: number; what: "add" | "there" | "yours" | "gone" }[];
+}
+
+/** What is on the phone, and what adding these albums would do. */
+export function phoneLook(add: string[]): Promise<PhoneLook> {
+  return invoke("phone_look", { add });
+}
+
+export function phoneSync(
+  add: string[],
+  remove: string[],
+): Promise<{ added: number; removed: number; kept: number; stopped: boolean }> {
+  return invoke("phone_sync", { add, remove });
+}
+
+export function phoneStop(): Promise<void> {
+  return invoke("phone_stop");
+}
+
+/** nplay's folder on this phone that a computer reaches over the cable. */
+export async function sharedFolder(): Promise<string> {
+  return (await player<{ path: string }>("shared")).path;
+}
+
+/** On a phone: leave its listening there for the computer. */
+export function shareLeave(dir: string, playlists: ChosenPlaylist[]): Promise<void> {
+  return invoke("share_leave", { dir, playlists });
+}
+
+/** On a phone: take in what the computer left there. Null if nothing. */
+export function shareTake(
+  dir: string,
+  playlists: ChosenPlaylist[],
+): Promise<{ listening: ListeningOutcome | null; discography: boolean; scan: boolean; error: string | null } | null> {
+  return invoke("share_take", { dir, playlists });
+}
+
+export interface ShareLook {
+  /** False until nplay has been opened on the phone. */
+  ready: boolean;
+  /** The phone's listening, to load. */
+  path: string | null;
+  listening: ListeningOutcome | null;
+  /** This computer's listening has something the phone lacks. */
+  send: boolean;
+  discography: "none" | "same" | "waiting" | "send" | "newer" | "other";
+  error: string | null;
+}
+
+/** What Sync would carry besides the music. */
+export function shareLook(playlists: ChosenPlaylist[]): Promise<ShareLook> {
+  return invoke("share_look", { playlists });
+}
+
+export function shareSend(playlists: ChosenPlaylist[]): Promise<boolean> {
+  return invoke("share_send", { playlists });
+}
+
+/** False if it was stopped. */
+export function shareSendDiscography(): Promise<boolean> {
+  return invoke("share_send_discography");
+}
+
+/** Have nplay on the phone scan its music when it is next open. */
+export function shareAskForScan(): Promise<void> {
+  return invoke("share_ask_for_scan");
 }
 
 /** The playlists a phone keeps in nplay's own folder. */
