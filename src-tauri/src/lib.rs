@@ -9,6 +9,7 @@
 
 // External tools (ffmpeg/ffprobe) are resolved to an absolute path
 // before spawning — see tools.rs for why PATH alone is not enough.
+mod copies;
 mod file_decoder;
 mod listening;
 mod merge;
@@ -167,7 +168,8 @@ CREATE TABLE IF NOT EXISTS albums (
   dir         TEXT NOT NULL UNIQUE,
   cover_path  TEXT,
   track_count INTEGER NOT NULL DEFAULT 0,
-  has_video   INTEGER NOT NULL DEFAULT 0
+  has_video   INTEGER NOT NULL DEFAULT 0,
+  merged_into INTEGER
 );
 CREATE TABLE IF NOT EXISTS tracks (
   id          INTEGER PRIMARY KEY,
@@ -182,7 +184,8 @@ CREATE TABLE IF NOT EXISTS tracks (
   sample_rate INTEGER,
   bit_depth   INTEGER,
   is_video    INTEGER NOT NULL DEFAULT 0,
-  playable    INTEGER NOT NULL DEFAULT 1
+  playable    INTEGER NOT NULL DEFAULT 1,
+  spare       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album_id);
 CREATE INDEX IF NOT EXISTS idx_albums_artist ON albums(artist);
@@ -276,6 +279,10 @@ fn open(app: &AppHandle) -> Result<Connection, String> {
     // The ndisc collections holding the album: a JSON array of ids into the
     // list kept in meta (`collections`). Joined by folder, like the label.
     let _ = conn.execute("ALTER TABLE albums ADD COLUMN collections TEXT", []);
+    // The album this one is shown as part of, and a track left out there
+    // because the album has it already (copies.rs). Set by each join.
+    let _ = conn.execute("ALTER TABLE albums ADD COLUMN merged_into INTEGER", []);
+    let _ = conn.execute("ALTER TABLE tracks ADD COLUMN spare INTEGER NOT NULL DEFAULT 0", []);
     Ok(conn)
 }
 
@@ -482,6 +489,21 @@ struct CatalogueRelease {
     catalog: Option<String>,
     #[serde(default)]
     collections: Vec<i64>,
+    /// Other copies merged into it in ndisc, still on disk (ndisc 0.29.0).
+    #[serde(default)]
+    merged_folders: Vec<CatalogueFolder>,
+}
+
+/// A folder, named as a release's own is.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct CatalogueFolder {
+    #[serde(default)]
+    dir: String,
+    #[serde(default)]
+    root: Option<String>,
+    #[serde(default)]
+    relpath: Option<String>,
 }
 
 /// One of ndisc's collections.
@@ -577,12 +599,14 @@ fn locate(
 ) -> Result<Vec<Option<String>>, String> {
     let wanted: Vec<&str> = releases.iter().map(|r| r.dir.as_str()).collect();
     let mut dirs = match_dirs(conn, &wanted)?;
-    let albums = conn
-        .prepare("SELECT dir FROM albums")
-        .and_then(|mut st| st.query_map([], |r| r.get(0))?.collect::<Result<Vec<String>, _>>())
-        .map_err(|e| e.to_string())?;
-    place::by_place(releases, &mut dirs, roots, sources, &albums);
+    place::by_place(releases, &mut dirs, roots, sources, &album_dirs(conn)?);
     Ok(dirs)
+}
+
+fn album_dirs(conn: &Connection) -> Result<Vec<String>, String> {
+    conn.prepare("SELECT dir FROM albums")
+        .and_then(|mut st| st.query_map([], |r| r.get(0))?.collect())
+        .map_err(|e| e.to_string())
 }
 
 fn apply_catalogue_json(
@@ -603,6 +627,8 @@ fn apply_catalogue_json(
     {
         let releases: Vec<&CatalogueRelease> = manifest.releases.iter().collect();
         let dirs = locate(&tx, &releases, &manifest.roots, sources)?;
+        let copies = copies::locate(&tx, &releases, &dirs, &manifest.roots, sources, &album_dirs(&tx)?)?;
+        copies::join(&tx, &copies).map_err(|e| e.to_string())?;
         let elsewhere: Vec<&CatalogueRelease> = releases
             .iter()
             .zip(&dirs)
@@ -743,7 +769,7 @@ fn list_labels(app: AppHandle) -> Result<Vec<LabelCount>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT label, COUNT(*) FROM albums
-              WHERE label IS NOT NULL AND TRIM(label) <> ''
+              WHERE label IS NOT NULL AND TRIM(label) <> '' AND merged_into IS NULL
               GROUP BY label ORDER BY label COLLATE NOCASE",
         )
         .map_err(|e| e.to_string())?;
@@ -1411,6 +1437,8 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
 
     {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
+        // Ids are about to be reused; the join below sets this again.
+        copies::clear(&tx).map_err(|e| e.to_string())?;
         // Rebuild only what was scanned. A missing source's albums stay as they
         // were: its drive is unmounted, not emptied. NULL is the main library's
         // (rows from before sources existed).
@@ -1584,43 +1612,51 @@ struct AlbumRow {
     collections: Vec<i64>,
     /// False for a release ndisc lists that has no music here (place.rs).
     here: bool,
+    /// The albums shown as part of this one (copies.rs).
+    copies: Vec<i64>,
 }
 
 #[tauri::command]
 fn list_albums(app: AppHandle) -> Result<Vec<AlbumRow>, String> {
-    let conn = open(&app)?;
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, artist, album, year, track_count, has_video, cover_path, label,
-                    COALESCE(source, ?1), mark, collections
-             FROM albums
-             ORDER BY artist COLLATE NOCASE, year, album COLLATE NOCASE",
-        )
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map(params![main_source_name(&app)], |r| {
-            Ok(AlbumRow {
-                id: r.get(0)?,
-                artist: r.get(1)?,
-                album: r.get(2)?,
-                year: r.get(3)?,
-                track_count: r.get(4)?,
-                has_video: r.get::<_, i64>(5)? != 0,
-                cover_path: r.get(6)?,
-                label: r.get(7)?,
-                source: r.get(8)?,
-                mark: r
-                    .get::<_, Option<String>>(9)?
-                    .and_then(|m| serde_json::from_str(&m).ok()),
-                collections: r
-                    .get::<_, Option<String>>(10)?
-                    .and_then(|c| serde_json::from_str(&c).ok())
-                    .unwrap_or_default(),
-                here: true,
-            })
+    albums_of(&open(&app)?, &main_source_name(&app)).map_err(|e| e.to_string())
+}
+
+/// Every album, a release's merged copies counted in its own.
+fn albums_of(conn: &Connection, main_source: &str) -> rusqlite::Result<Vec<AlbumRow>> {
+    conn.prepare(
+        "SELECT a.id, a.artist, a.album, a.year, a.track_count + COALESCE(c.more, 0),
+                a.has_video OR COALESCE(c.video, 0), COALESCE(a.cover_path, c.cover), a.label,
+                COALESCE(a.source, ?1), a.mark, a.collections, c.ids
+           FROM albums a
+           LEFT JOIN (SELECT m.merged_into AS id, SUM(t.spare = 0) AS more,
+                             MAX(t.is_video AND t.spare = 0) AS video, MIN(m.cover_path) AS cover,
+                             json_group_array(DISTINCT m.id) AS ids
+                        FROM albums m JOIN tracks t ON t.album_id = m.id
+                       WHERE m.merged_into IS NOT NULL
+                       GROUP BY m.merged_into) c ON c.id = a.id
+          WHERE a.merged_into IS NULL
+          ORDER BY a.artist COLLATE NOCASE, a.year, a.album COLLATE NOCASE",
+    )?
+    .query_map(params![main_source], |r| {
+        let json = |i: usize| r.get::<_, Option<String>>(i);
+        let ids = |i: usize| Ok::<Vec<i64>, rusqlite::Error>(json(i)?.and_then(|c| serde_json::from_str(&c).ok()).unwrap_or_default());
+        Ok(AlbumRow {
+            id: r.get(0)?,
+            artist: r.get(1)?,
+            album: r.get(2)?,
+            year: r.get(3)?,
+            track_count: r.get(4)?,
+            has_video: r.get::<_, i64>(5)? != 0,
+            cover_path: r.get(6)?,
+            label: r.get(7)?,
+            source: r.get(8)?,
+            mark: json(9)?.and_then(|m| serde_json::from_str(&m).ok()),
+            collections: ids(10)?,
+            here: true,
+            copies: ids(11)?,
         })
-        .map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    })?
+    .collect()
 }
 
 #[derive(Serialize, Clone)]
@@ -1645,24 +1681,26 @@ struct TrackRow {
 }
 
 /// The columns `map_track_row` reads, of `tracks t JOIN albums a`.
-const TRACK_COLUMNS: &str = "t.id, t.album_id, t.path, t.title, t.track_no, t.disc_no, t.duration,
+/// The album is the one it is shown in; the names are its own folder's.
+const TRACK_COLUMNS: &str = "t.id, COALESCE(a.merged_into, a.id), t.path, t.title, t.track_no, t.disc_no, t.duration,
     t.codec, t.sample_rate, t.bit_depth, t.is_video, t.playable,
     COALESCE(NULLIF(TRIM(t.artist), ''), a.artist), a.album";
 
 #[tauri::command]
 fn list_album_tracks(app: AppHandle, album_id: i64) -> Result<Vec<TrackRow>, String> {
-    let conn = open(&app)?;
-    let mut stmt = conn
-        .prepare(&format!(
-            "SELECT {TRACK_COLUMNS}
-             FROM tracks t JOIN albums a ON a.id = t.album_id WHERE t.album_id = ?1
-             ORDER BY t.disc_no, t.track_no, t.path COLLATE NOCASE"
-        ))
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map(params![album_id], map_track_row)
-        .map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    album_tracks(&open(&app)?, album_id).map_err(|e| e.to_string())
+}
+
+fn album_tracks(conn: &Connection, album_id: i64) -> rusqlite::Result<Vec<TrackRow>> {
+    conn.prepare(&format!(
+        "SELECT {TRACK_COLUMNS}
+           FROM tracks t JOIN albums a ON a.id = t.album_id
+          WHERE t.album_id IN (SELECT id FROM albums WHERE id = ?1 OR merged_into = ?1)
+            AND t.spare = 0
+          ORDER BY COALESCE(t.disc_no, 1), t.track_no, t.path COLLATE NOCASE"
+    ))?
+    .query_map(params![album_id], map_track_row)?
+    .collect()
 }
 
 fn map_track_row(r: &rusqlite::Row) -> rusqlite::Result<TrackRow> {
@@ -1726,12 +1764,14 @@ fn list_all_tracks(app: AppHandle) -> Result<Vec<FlatTrackRow>, String> {
     let conn = open(&app)?;
     let mut stmt = conn
         .prepare(
-            "SELECT t.id, t.album_id, a.artist, a.album, a.year, t.path, t.title,
+            "SELECT t.id, a.id, a.artist, a.album, a.year, t.path, t.title,
                     t.track_no, t.disc_no, t.duration, t.codec, t.sample_rate,
-                    t.bit_depth, t.is_video, t.playable, COALESCE(a.source, ?1)
-             FROM tracks t JOIN albums a ON a.id = t.album_id
+                    t.bit_depth, t.is_video, t.playable, COALESCE(f.source, ?1)
+             FROM tracks t JOIN albums f ON f.id = t.album_id
+                           JOIN albums a ON a.id = COALESCE(f.merged_into, f.id)
+             WHERE t.spare = 0
              ORDER BY a.artist COLLATE NOCASE, a.year, a.album COLLATE NOCASE,
-                      t.disc_no, t.track_no, t.path COLLATE NOCASE",
+                      COALESCE(t.disc_no, 1), t.track_no, t.path COLLATE NOCASE",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
@@ -1989,7 +2029,7 @@ fn library_stats(app: AppHandle) -> Result<LibraryStats, String> {
     let last_scanned_at =
         meta_get(&conn, "last_scanned_at").and_then(|s| s.parse::<i64>().ok());
     conn.query_row(
-        "SELECT COUNT(*),
+        "SELECT COALESCE(SUM(spare = 0), 0),
                 COALESCE(SUM(CASE WHEN playable = 0 THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN playable = 0
                                    AND path NOT IN (SELECT path FROM acknowledged)

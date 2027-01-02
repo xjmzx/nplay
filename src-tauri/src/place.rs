@@ -208,6 +208,7 @@ pub fn list_elsewhere(conn: &Connection) -> rusqlite::Result<Vec<AlbumRow>> {
             mark: json(7)?.and_then(|m| serde_json::from_str(&m).ok()),
             collections: json(8)?.and_then(|c| serde_json::from_str(&c).ok()).unwrap_or_default(),
             here: false,
+            copies: Vec::new(),
         })
     })?
     .collect()

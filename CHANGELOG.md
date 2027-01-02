@@ -5,6 +5,17 @@ siblings (ndisc / ndisc.view / glmps), nplay is a local player and **not** a
 participant in the ndisc Nostr wire contract, so it tracks a single axis: this
 app's own semver, below.
 
+## 0.17.0 — 2027-01-02
+
+### Changed
+
+- **Copies you merged in ndisc are one album here.** An album bought in two
+  places was listed once for each folder. Now it is listed once, with the copy
+  kept in ndisc, and from the other only the tracks that one lacks. No file is
+  touched, and a playlist that names a file left out still plays it. Needs
+  ndisc 0.29.0. A track is left out only if the kept copy has one of the same
+  title and length, or the same number and length; otherwise both are shown.
+
 ## 0.16.0 — 2027-01-01
 
 ### Added

@@ -144,7 +144,8 @@ pub fn find(conn: &Connection, wanted: &[Wanted]) -> Result<Vec<Vec<Owned>>, Str
     let mut stmt = conn
         .prepare(
             "SELECT t.title, a.artist, a.album, a.label, a.catalog, t.artist
-               FROM tracks t JOIN albums a ON a.id = t.album_id
+               FROM tracks t JOIN albums f ON f.id = t.album_id
+                             JOIN albums a ON a.id = COALESCE(f.merged_into, f.id)
               ORDER BY a.year, a.album COLLATE NOCASE, t.id",
         )
         .map_err(|e| e.to_string())?;
