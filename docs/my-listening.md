@@ -54,9 +54,10 @@ both sides have no sure middle, so the other is saved beside yours.
   beside the mix when a scan finds it.
 - On a phone, tracklists and playlists are in nplay's own folder: Android lets no
   app keep them beside the music.
-- **Sync** in the Phone window does this over the cable, both ways. Each nplay
+- **Sync** in the Phone window does this over the cable or Wi-Fi, both ways. Each nplay
   leaves a file for the other in `Android/media/uk.fizx.nplay` on the phone, and
-  takes in the other's when it is open. Questions are asked on the computer.
+  takes in the other's when it is open. Questions are asked on the computer. A
+  playlist kept on the phone there is chosen here too.
 - A mix more than 2 seconds longer or shorter here is another edit, so its times
   would be wrong. The list is kept, not used.
 - Nothing can be loaded while a tracklist is being edited or the library scanned.

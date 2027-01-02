@@ -1,6 +1,6 @@
 [package]
 name = "nplay"
-version = "0.18.0"
+version = "0.21.0"
 description = "Local audio/video player for the ndisc suite"
 authors = ["xjmzx"]
 edition = "2021"
@@ -50,3 +50,17 @@ percent-encoding = "2"
 # (rodio, outside the webview where Web Audio is muted), so the FFT is tapped
 # off the rodio sample stream and the bars are polled by the frontend.
 rustfft = "6"
+# The Phone window over home Wi-Fi (src/wifi.rs): Noise, the protocol WireGuard
+# is built on, and this computer's own addresses, to look for the phone.
+snow = { version = "0.10", default-features = false, features = ["default-resolver", "use-curve25519", "use-chacha20poly1305", "use-blake2", "use-getrandom", "std"] }
+if-addrs = "0.16"
+sha2 = "0.10"
+getrandom = "0.3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# A phone runs the debug build, where unoptimized encryption would be the
+# slowest part of a sync.
+[profile.dev.package."*"]
+opt-level = 2

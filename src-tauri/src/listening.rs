@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use crate::merge::{compare, empty_ndj, merge_ndj, same_ndj, timed, Step, Version, Why, PAST};
@@ -446,8 +446,14 @@ pub fn keep_playlist(dir: &Path, name: &str, text: &str) -> Result<String, Strin
 
 // --- Save --------------------------------------------------------------------
 
+/// Loading and saving read before they write, and SQLite lets only one that said
+/// so at the start wait for another: the Phone window may be looking meanwhile.
+fn turn(conn: &Connection) -> Result<Transaction<'_>, String> {
+    Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(sql)
+}
+
 pub fn save(conn: &Connection, chosen: &[Chosen], discography: Option<String>) -> Result<(String, Saved), String> {
-    let tx = conn.unchecked_transaction().map_err(sql)?;
+    let tx = turn(conn)?;
     let (stars, stars_left) = stars::said(&tx)?;
     let mut tracklists = Vec::new();
     for (key, t, text) in tracklists_here(&tx)? {
@@ -505,7 +511,7 @@ pub fn load(
     places: &Places,
     run: Run,
 ) -> Result<Outcome, String> {
-    let tx = conn.unchecked_transaction().map_err(sql)?;
+    let tx = turn(conn)?;
     let mut out = Outcome { saved_at: file.saved_at, ..Default::default() };
     if run != Run::Arrived {
         out.stars = stars::merge(&tx, &file.stars, now())?;

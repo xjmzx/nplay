@@ -63,13 +63,13 @@ import {
   audioSeek,
   audioSetVolume,
   audioStatus,
-  CABLE,
   PHONE,
   loadDiscography,
   readable,
   keepPlaylist,
   saveDiscography,
   phoneLoad,
+  type PhoneFollow,
   audioPosition,
   audioStop,
   defaultPlaylistDir,
@@ -117,6 +117,7 @@ import { Listening } from "./components/Listening";
 import { takeAlong } from "./lib/travel";
 import { useSharing } from "./lib/sharing";
 import { PhonePlaylists } from "./components/PhonePlaylists";
+import { PhoneSync } from "./components/PhoneSync";
 import { PhoneWindow } from "./components/PhoneWindow";
 import { Stars } from "./components/Stars";
 import { VersionChip } from "./components/VersionChip";
@@ -141,6 +142,7 @@ const PLAYLIST_KEY = "nplay.playlist";
 const PLAYLIST_OLD_KEY = "nplay.playlist.paths";
 const PLAYLIST_FILE_KEY = "nplay.playlist.file";
 const PHONE_ADDS_KEY = "nplay.phone.add";
+const PHONE_FOLLOW_KEY = "nplay.phone.follow";
 const PLAYLIST_SORT_KEY = "nplay.playlist.sort";
 const REPEAT_KEY = "nplay.repeat";
 const SHUFFLE_KEY = "nplay.shuffle";
@@ -319,13 +321,16 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(ELSEWHERE_KEY, showElsewhere ? "1" : "0");
   }, [showElsewhere]);
-  const listed = useMemo(
-    () => (showElsewhere && elsewhere.length ? [...albums, ...elsewhere] : albums),
-    [albums, elsewhere, showElsewhere],
-  );
   const [stats, setStats] = useState<LibraryStats | null>(null);
   // Main work area: the column layout, or the flat sortable table view.
-  const [view, setView] = useState<"library" | "table">("library");
+  // A phone has no table; it has the discography there instead, apart from
+  // Home, which shows only what can be played.
+  const [view, setView] = useState<"library" | "table" | "discography">("library");
+  const disco = PHONE && view === "discography" && elsewhere.length > 0;
+  const listed = useMemo(() => {
+    if (PHONE) return disco ? [...albums.filter((a) => a.mark), ...elsewhere] : albums;
+    return showElsewhere && elsewhere.length ? [...albums, ...elsewhere] : albums;
+  }, [albums, elsewhere, showElsewhere, disco]);
   // Bumped on each library refresh so the table view reloads after a scan.
   const [libVersion, setLibVersion] = useState(0);
   const [loadingAlbums, setLoadingAlbums] = useState(true);
@@ -342,7 +347,7 @@ export default function App() {
   const [healthOpen, setHealthOpen] = useState(false);
   const [starsOpen, setStarsOpen] = useState(false);
   const [phoneOpen, setPhoneOpen] = useState(false);
-  // The folders of the albums waiting to go on the phone.
+  // Waiting to go on the phone: folders of albums, and files of tracks.
   const [phoneAdds, setPhoneAdds] = useState<string[]>(() => {
     try {
       const v: unknown = JSON.parse(localStorage.getItem(PHONE_ADDS_KEY) ?? "[]");
@@ -352,6 +357,17 @@ export default function App() {
     }
   });
   useEffect(() => localStorage.setItem(PHONE_ADDS_KEY, JSON.stringify(phoneAdds)), [phoneAdds]);
+  // And the playlists and collections to keep there.
+  const [phoneFollow, setPhoneFollow] = useState<PhoneFollow[]>(() => {
+    try {
+      const v: unknown = JSON.parse(localStorage.getItem(PHONE_FOLLOW_KEY) ?? "[]");
+      return Array.isArray(v) ? v.filter((f) => f && typeof f.id === "string" && typeof f.name === "string") : [];
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => localStorage.setItem(PHONE_FOLLOW_KEY, JSON.stringify(phoneFollow)), [phoneFollow]);
+  const phoneWaiting = phoneAdds.length + phoneFollow.length;
   const togglePhoneAdd = useCallback(
     (a: Album) => setPhoneAdds((d) => (d.includes(a.dir) ? d.filter((x) => x !== a.dir) : [...d, a.dir])),
     [],
@@ -429,6 +445,11 @@ export default function App() {
     () => (sourceFilter ? listed.filter((a) => inCollection(a, sourceFilter)) : listed),
     [listed, sourceFilter],
   );
+  // Home stays as it is behind a phone's discography, and so keeps its place.
+  const homeAlbums = useMemo(
+    () => (!PHONE ? shownAlbums : sourceFilter ? albums.filter((a) => inCollection(a, sourceFilter)) : albums),
+    [shownAlbums, albums, sourceFilter],
+  );
   // The same choice for the track table, or null for everything.
   const shownAlbumIds = useMemo(
     () => (sourceFilter ? new Set(shownAlbums.map((a) => a.id)) : null),
@@ -450,6 +471,8 @@ export default function App() {
   const [ovCover, setOvCover] = usePersistedBool("nplay.overlay.cover");
   const [ovLyrics, setOvLyrics] = usePersistedBool("nplay.overlay.lyrics");
   const [ovSpectrum, setOvSpectrum] = usePersistedBool("nplay.overlay.spectrum");
+  // A phone has one pop-up in place of the panel and its overlays.
+  const [playingOpen, setPlayingOpen] = useState(false);
   // Window width in CSS px, which decides how many panels fit.
   const [mainWidth, setMainWidth] = useState(() => window.innerWidth);
   useEffect(() => {
@@ -482,6 +505,9 @@ export default function App() {
   // are the up-next cursor that prev/next/auto-advance walk once it ends.
   const [nowPlaying, setNowPlaying] = useState<Track | null>(null);
   const current = nowPlaying;
+  useEffect(() => {
+    if (!current) setPlayingOpen(false);
+  }, [current]);
   // For a scan, which outlives the render it was started from.
   const nowPlayingRef = useRef<Track | null>(null);
   nowPlayingRef.current = nowPlaying;
@@ -745,9 +771,8 @@ export default function App() {
         if (typeof picked !== "string") return;
         setCarrying({ busy: true, text: "Loading…" });
         const n = await loadDiscography(await readable(picked));
-        setShowElsewhere(true);
         await refreshAlbums(true);
-        setCarrying({ busy: false, text: `Loaded ${n.releases.toLocaleString()} releases, ${n.covers.toLocaleString()} covers` });
+        setCarrying({ busy: false, text: `${n.releases.toLocaleString()} releases loaded` });
         return;
       }
       const dest = await save({
@@ -757,7 +782,7 @@ export default function App() {
       if (!dest) return;
       setCarrying({ busy: true, text: "Making small covers…" });
       const n = await saveDiscography(dest);
-      setCarrying({ busy: false, text: `Saved ${n.releases.toLocaleString()} releases, ${n.covers.toLocaleString()} covers` });
+      setCarrying({ busy: false, text: `${n.releases.toLocaleString()} releases saved` });
     } catch (e) {
       setCarrying({ busy: false, text: String(e) });
     }
@@ -1503,10 +1528,11 @@ export default function App() {
     col: string;
     min: number;
   }[] = [
+    // On a phone, Now playing is the pop-up.
     { id: "home", title: "Home", open: !homeCollapsed, setCollapsed: setHomeCollapsed, col: "minmax(0, 115fr)", min: 330 },
     { id: "collection", title: "Collection", open: !colCollapsed, setCollapsed: setColCollapsed, col: "minmax(0, 100fr)", min: 300 },
     { id: "playlist", title: "Playlist", open: !plCollapsed, setCollapsed: setPlCollapsed, col: "minmax(0, 100fr)", min: 280 },
-    { id: "nowplaying", title: "Now playing", open: !npCollapsed, setCollapsed: setNpCollapsed, col: "minmax(280px, 78fr)", min: 290 },
+    { id: "nowplaying", title: "Now playing", open: !PHONE && !npCollapsed, setCollapsed: setNpCollapsed, col: "minmax(280px, 78fr)", min: 290 },
   ];
   const shownIds = useMemo(() => {
     const byId = new Map(panels.map((p) => [p.id, p]));
@@ -1526,12 +1552,12 @@ export default function App() {
     return shown;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mainWidth, lastOpened, homeCollapsed, colCollapsed, plCollapsed, npCollapsed]);
-  const library = view === "library";
+  const library = view !== "table" && !disco;
   const isShown = (id: PanelId) => library && shownIds.has(id);
   const shownPanels = panels.filter((p) => shownIds.has(p.id));
   // The last panel on screen can't be closed, so the screen is never empty.
   const onlyOnePanel = shownPanels.length === 1;
-  const mainCols = shownPanels.map((p) => p.col).join(" ");
+  const mainCols = disco ? "minmax(0, 1fr)" : shownPanels.map((p) => p.col).join(" ");
   // A click on a panel button: lit (shown) closes it; unlit opens it — or,
   // if it was open but squeezed out, brings it back in place of another.
   const togglePanel = (p: (typeof panels)[number]) => {
@@ -1545,7 +1571,9 @@ export default function App() {
   };
   const npShown = isShown("nowplaying");
   // Off screen, Now playing's parts float over the panels as pinned overlays.
-  const stageFloating = library && !npShown && (ovCover || ovLyrics || ovSpectrum);
+  const stageFloating = PHONE
+    ? playingOpen && !!current
+    : library && !npShown && (ovCover || ovLyrics || ovSpectrum);
   const stageVisible = npShown || stageFloating;
 
   // Idle (nothing loaded — including at launch) runs the same gentle loop as a
@@ -1559,6 +1587,78 @@ export default function App() {
         ? "idle"
         : "live";
 
+
+  // In the header; on a phone at the bottom, under the thumb, and larger.
+  const big = PHONE && "h-11 w-auto flex-1";
+  const transport = (
+    <div className={cn("inline-flex gap-1", PHONE ? "flex-1 max-w-md" : "shrink-0 min-[1100px]:justify-self-center")}>
+      <button
+        onClick={toggleShuffle}
+        title={shuffle ? "Shuffle: on" : "Shuffle: off"}
+        aria-label="Shuffle"
+        aria-pressed={shuffle}
+        className={cn(modeBtn(shuffle), big)}
+      >
+        <Shuffle size={14} />
+      </button>
+      <button
+        onClick={prev}
+        disabled={!current && !playlist.length}
+        title="Previous"
+        aria-label="Previous"
+        className={cn(hdrBtn, big)}
+      >
+        <SkipBack size={15} fill="currentColor" />
+      </button>
+      <button
+        onClick={toggle}
+        disabled={!current && !playlist.length}
+        title={isPlaying ? "Pause" : "Play"}
+        aria-label={isPlaying ? "Pause" : "Play"}
+        aria-pressed={isPlaying}
+        className={cn(hdrBtn, big)}
+      >
+        {isPlaying ? (
+          <Pause size={15} fill="currentColor" />
+        ) : (
+          <Play size={15} fill="currentColor" />
+        )}
+      </button>
+      <button
+        onClick={stop}
+        disabled={!current}
+        title="Stop"
+        aria-label="Stop"
+        className={cn(hdrBtn, big)}
+      >
+        <Square size={13} fill="currentColor" />
+      </button>
+      <button
+        onClick={() => advanceRef.current(false)}
+        disabled={!canNext}
+        title="Next"
+        aria-label="Next"
+        className={cn(hdrBtn, big)}
+      >
+        <SkipForward size={15} fill="currentColor" />
+      </button>
+      <button
+        onClick={cycleRepeat}
+        title={
+          repeat === "off"
+            ? "Repeat: off"
+            : repeat === "all"
+              ? "Repeat: all"
+              : "Repeat: one"
+        }
+        aria-label="Repeat"
+        aria-pressed={repeat !== "off"}
+        className={cn(modeBtn(repeat !== "off"), big)}
+      >
+        {repeat === "one" ? <Repeat1 size={14} /> : <Repeat size={14} />}
+      </button>
+    </div>
+  );
 
   const albumCount = albums.length;
 
@@ -1605,7 +1705,7 @@ export default function App() {
                 <>
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate font-mono text-fg/80" title={musicRoot}>
-                      {musicRoot || "…"}
+                      {musicRoot.split(/[\\/]/).filter(Boolean).pop() ?? "…"}
                     </span>
                     <button
                       type="button"
@@ -1627,8 +1727,7 @@ export default function App() {
                       <Smartphone size={11} /> {PHONE ? "Load from a file…" : "Save for a phone…"}
                     </button>
                   </div>
-                  <p>stack: Tauri 2 + React + TS + Tailwind + SQLite</p>
-                  {dbPath && (
+                  {dbPath && !PHONE && (
                     <p className="truncate" title={dbPath}>
                       db <span className="font-mono text-mauve">{dbPath}</span>
                     </p>
@@ -1643,18 +1742,18 @@ export default function App() {
           <div className="inline-flex gap-1 shrink-0" role="group" aria-label="Panels">
             {HOME_SIZES.map(({ v, label, icon }) => {
               const home = panels[0];
-              const on = isShown("home") && homeSize === v;
-              const locked = on && onlyOnePanel;
+              const on = (disco || isShown("home")) && homeSize === v;
+              const locked = on && (disco || onlyOnePanel);
               return (
                 <button
                   key={v}
                   onClick={() => {
                     if (on) {
-                      togglePanel(home);
+                      if (!disco) togglePanel(home);
                       return;
                     }
                     setHomeSize(v);
-                    if (!isShown("home")) togglePanel(home);
+                    if (!disco && !isShown("home")) togglePanel(home);
                   }}
                   title={locked ? `Home — ${label.toLowerCase()} (the only panel open)` : `Home — ${label.toLowerCase()}`}
                   aria-label={`Home, ${label.toLowerCase()}`}
@@ -1666,7 +1765,7 @@ export default function App() {
               );
             })}
             <span className="w-px h-8 bg-surface mx-0.5" aria-hidden="true" />
-            {panels.slice(1).map((p) => {
+            {panels.slice(1).filter((p) => !PHONE || p.id !== "nowplaying").map((p) => {
               const Icon = PANEL_ICON[p.id];
               const on = isShown(p.id);
               const locked = on && onlyOnePanel;
@@ -1703,7 +1802,7 @@ export default function App() {
           )}
 
           {/* Library search: filters Home and the Collection. */}
-          {library && (
+          {(library || disco) && (
             <div className="relative flex-1 min-w-[5.5rem] max-w-[22rem] max-sm:max-w-none">
               <Search
                 size={13}
@@ -1720,85 +1819,18 @@ export default function App() {
           )}
         </div>
 
-        {/* Master transport — mirrors the bottom bar; matches smpl's header. */}
-        <div className="inline-flex gap-1 shrink-0 min-[1100px]:justify-self-center">
-          <button
-            onClick={toggleShuffle}
-            title={shuffle ? "Shuffle: on" : "Shuffle: off"}
-            aria-label="Shuffle"
-            aria-pressed={shuffle}
-            className={modeBtn(shuffle)}
-          >
-            <Shuffle size={14} />
-          </button>
-          <button
-            onClick={prev}
-            disabled={!current && !playlist.length}
-            title="Previous"
-            aria-label="Previous"
-            className={hdrBtn}
-          >
-            <SkipBack size={15} fill="currentColor" />
-          </button>
-          <button
-            onClick={toggle}
-            disabled={!current && !playlist.length}
-            title={isPlaying ? "Pause" : "Play"}
-            aria-label={isPlaying ? "Pause" : "Play"}
-            aria-pressed={isPlaying}
-            className={hdrBtn}
-          >
-            {isPlaying ? (
-              <Pause size={15} fill="currentColor" />
-            ) : (
-              <Play size={15} fill="currentColor" />
-            )}
-          </button>
-          <button
-            onClick={stop}
-            disabled={!current}
-            title="Stop"
-            aria-label="Stop"
-            className={hdrBtn}
-          >
-            <Square size={13} fill="currentColor" />
-          </button>
-          <button
-            onClick={() => advanceRef.current(false)}
-            disabled={!canNext}
-            title="Next"
-            aria-label="Next"
-            className={hdrBtn}
-          >
-            <SkipForward size={15} fill="currentColor" />
-          </button>
-          <button
-            onClick={cycleRepeat}
-            title={
-              repeat === "off"
-                ? "Repeat: off"
-                : repeat === "all"
-                  ? "Repeat: all"
-                  : "Repeat: one"
-            }
-            aria-label="Repeat"
-            aria-pressed={repeat !== "off"}
-            className={modeBtn(repeat !== "off")}
-          >
-            {repeat === "one" ? <Repeat1 size={14} /> : <Repeat size={14} />}
-          </button>
-        </div>
+        {!PHONE && transport}
 
         <div className="flex items-center gap-1 flex-1 min-[1100px]:min-w-0 justify-end max-sm:basis-full max-sm:flex-wrap">
           {/* Collections (lib/collections.ts), on their own between the transport
               and the right-hand buttons. */}
-          {(library || view === "table") && colButtons.length > 0 && (
+          {colButtons.length > 0 && (
             <div className="shrink-0 mr-auto pr-3 min-[1100px]:ml-auto max-sm:pr-0">
               <CollectionGrid buttons={colButtons} value={sourceFilter} onChange={setSourceFilter} />
             </div>
           )}
           {/* Only where ndisc lists something that isn't here to play. */}
-          {library && elsewhere.length > 0 && (
+          {!PHONE && library && elsewhere.length > 0 && (
             <button
               onClick={() => setShowElsewhere((v) => !v)}
               title={`${showElsewhere ? "Hide" : "Show"} the ${elsewhere.length.toLocaleString()} release${
@@ -1868,37 +1900,46 @@ export default function App() {
           >
             <Star size={14} />
           </button>
-          {CABLE && (
-            <button
-              onClick={() => setPhoneOpen(true)}
-              title={phoneAdds.length ? `Phone: ${phoneAdds.length} to add` : "Phone: add and remove releases"}
-              aria-label="Phone"
-              className={cn(hdrBtn, "relative")}
-            >
-              <Smartphone size={14} />
-              {phoneAdds.length > 0 && (
-                <span className="absolute top-0 right-0.5 text-[9px] leading-tight text-fg/80">{phoneAdds.length}</span>
-              )}
-            </button>
-          )}
+          <button
+            onClick={() => setPhoneOpen(true)}
+            title={PHONE ? "Sync with your computer" : phoneWaiting ? `Phone: ${phoneWaiting} to add` : "Phone: add and remove music"}
+            aria-label={PHONE ? "Sync" : "Phone"}
+            className={cn(hdrBtn, "relative")}
+          >
+            <Smartphone size={14} />
+            {phoneWaiting > 0 && (
+              <span className="absolute top-0 right-0.5 text-[9px] leading-tight text-fg/80">{phoneWaiting}</span>
+            )}
+          </button>
           <span className="w-px h-6 bg-surface shrink-0 mx-2 max-sm:mx-0" aria-hidden="true" />
           <div className="inline-flex gap-1">
             <ToolbarIconButton
               tone="digital"
-              pressed={view === "library"}
-              title={view === "library" ? "Player (current view)" : "Home — player"}
+              pressed={library}
+              title={library ? "Player (current view)" : "Home — player"}
               onClick={() => setView("library")}
             >
               <Home size={14} />
             </ToolbarIconButton>
-            <ToolbarIconButton
-              tone="digital"
-              pressed={view === "table"}
-              title="Track table"
-              onClick={() => setView("table")}
-            >
-              <Table size={14} />
-            </ToolbarIconButton>
+            {!PHONE ? (
+              <ToolbarIconButton
+                tone="digital"
+                pressed={view === "table"}
+                title="Track table"
+                onClick={() => setView("table")}
+              >
+                <Table size={14} />
+              </ToolbarIconButton>
+            ) : elsewhere.length > 0 && (
+              <ToolbarIconButton
+                tone="digital"
+                pressed={disco}
+                title="Discography"
+                onClick={() => setView("discography")}
+              >
+                <CircleDashed size={14} />
+              </ToolbarIconButton>
+            )}
           </div>
         </div>
         {/* Scan meter: a thin line along the header's bottom edge. */}
@@ -1940,17 +1981,32 @@ export default function App() {
             </div>
           ) : (
             <HomeGrid
-              albums={shownAlbums}
+              albums={homeAlbums}
+              none={PHONE ? "Open Sync to add music." : undefined}
               filter={filter}
               onPlay={play}
               onAddToPlaylist={addToPlaylist}
               currentAlbumId={current?.albumId ?? null}
               size={homeSize}
               phoneAdds={phoneAdds}
-              onPhone={CABLE ? togglePhoneAdd : undefined}
+              onPhone={PHONE ? undefined : togglePhoneAdd}
             />
           )}
         </Section>
+
+        {/* A phone's discography: every release ndisc lists, here or not. */}
+        {disco && (
+          <Section title="Discography" headless elastic className="min-w-0">
+            <HomeGrid
+              albums={shownAlbums}
+              filter={filter}
+              onPlay={play}
+              onAddToPlaylist={addToPlaylist}
+              currentAlbumId={current?.albumId ?? null}
+              size={homeSize}
+            />
+          </Section>
+        )}
 
         {/* Collection (with sort + filter) */}
         {isShown("collection") && (
@@ -2088,19 +2144,25 @@ export default function App() {
             the panels as a pinned card holding whichever parts are switched
             on in the bottom bar. Never unmounted: it holds the <video> that
             plays an mp4, and removing that would stop it. */}
+        {PHONE && stageFloating && (
+          <div className="absolute inset-0 z-20" aria-hidden onClick={() => setPlayingOpen(false)} />
+        )}
         <div
+          role={PHONE ? "dialog" : undefined}
+          aria-label={PHONE ? "Now playing" : undefined}
           className={cn(
             "flex flex-col gap-3 min-h-0 min-w-0",
             stageFloating &&
               "absolute right-6 bottom-4 z-30 w-[21rem] max-h-[calc(100%-2rem)] overflow-y-auto " +
                 "rounded-xl p-2 bg-bg/80 backdrop-blur shadow-2xl border border-surface/70",
+            PHONE && stageFloating && "right-2 bottom-2 w-[26rem] max-w-[calc(100%-1rem)] max-h-[calc(100%-1rem)] bg-bg/95",
             !stageVisible && "hidden",
           )}
         >
           <Section
             title="Now playing"
             headless
-            className={cn(stageFloating && !ovCover && "hidden")}
+            className={cn(!PHONE && stageFloating && !ovCover && "hidden")}
           >
             <NowPlaying
               track={current}
@@ -2110,7 +2172,7 @@ export default function App() {
               volume={volume}
               elRef={videoElRef}
               bpm={bpm}
-              compact={npShown && lyricsOpen}
+              compact={PHONE ? hasSheet : npShown && lyricsOpen}
               onAddLyrics={current && !current.isVideo && !hasSheet ? startLyricsEdit : undefined}
               onAddTracklist={
                 current && !ndj && !sheetEdit && (!current.isVideo || duration >= LONG_VIDEO_S)
@@ -2123,7 +2185,7 @@ export default function App() {
               one is being written). Docked, open lyrics halve the art and
               stand in for the spectrum; their header collapses them. Floating,
               they are their own card part, closed from the bottom bar. */}
-          {hasSheet && (!stageFloating || ovLyrics || sheetEdit) && (
+          {hasSheet && (PHONE || !stageFloating || ovLyrics || sheetEdit) && (
             <Section
               title={
                 ndj || ndjEdit
@@ -2145,7 +2207,7 @@ export default function App() {
               // Collapsing mid-edit would hide a draft; the editor has its
               // own Cancel.
               onTitleClick={
-                sheetEdit
+                sheetEdit || PHONE
                   ? undefined
                   : stageFloating
                     ? () => setOvLyrics(false)
@@ -2205,7 +2267,8 @@ export default function App() {
               )}
             </Section>
           )}
-          {(stageFloating ? ovSpectrum : !lyricsOpen) && (
+          {/* Android plays the sound itself, so there is nothing to draw there. */}
+          {!PHONE && (stageFloating ? ovSpectrum : !lyricsOpen) && (
             <Section
               title="Spectrum"
               headless
@@ -2237,9 +2300,24 @@ export default function App() {
         laneRef={setLaneSlot}
         onSeek={seek}
         onVolume={changeVolume}
-        showTitle={!npShown}
+        showTitle={!PHONE && !npShown}
         right={
-          library && !npShown ? (
+          PHONE ? (
+            <div className="flex items-center justify-between gap-3 max-sm:basis-full sm:flex-1 pb-1">
+              {transport}
+              {current && (
+                <button
+                  onClick={() => setPlayingOpen((v) => !v)}
+                  title="Now playing"
+                  aria-label="Now playing"
+                  aria-expanded={playingOpen}
+                  className={cn(modeBtn(playingOpen), "h-11 w-12", !playingOpen && "text-accent")}
+                >
+                  <Music size={16} />
+                </button>
+              )}
+            </div>
+          ) : library && !npShown ? (
             <div className="inline-flex gap-1 shrink-0" role="group" aria-label="Overlays">
               <button
                 onClick={() => setOvCover(!ovCover)}
@@ -2285,11 +2363,16 @@ export default function App() {
         }
       />
 
-      {phoneOpen && (
+      {phoneOpen && PHONE && <PhoneSync onClose={() => setPhoneOpen(false)} />}
+      {phoneOpen && !PHONE && (
         <PhoneWindow
           albums={albums}
           add={phoneAdds}
           setAdd={setPhoneAdds}
+          follow={phoneFollow}
+          setFollow={setPhoneFollow}
+          collections={collections}
+          playlistFile={playlistFile}
           busy={listeningBusy}
           onLoaded={listeningLoaded}
           onClose={() => setPhoneOpen(false)}

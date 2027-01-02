@@ -301,13 +301,10 @@ export function Listening({
             </>
           ) : (
             <>
-              <p className="text-fg/80">
-                Your stars and the tracklists of your mixes, in one file for your own other devices. Loading brings in what
-                changed there. Nothing is deleted here because the file lacks it.
-              </p>
+              <p className="text-fg/80">Stars, tracklists and playlists, in one file.</p>
               <h3 className="mt-4 text-xs font-semibold text-fg/70">Playlists to include</h3>
               {paths.length === 0 && (
-                <p className="py-1.5 text-xs text-fg/60">{PHONE ? "None yet. One you save on this phone is added here." : "None chosen."}</p>
+                <p className="py-1.5 text-xs text-fg/60">{PHONE ? "None yet." : "None chosen."}</p>
               )}
               <ul className="divide-y divide-surface/60">
                 {paths.map((p) => (

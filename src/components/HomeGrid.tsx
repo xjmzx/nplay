@@ -44,6 +44,8 @@ interface HomeGridProps {
   /** Album of the track playing now, outlined in the grid. */
   currentAlbumId: number | null;
   size: HomeSize;
+  /** Said when there is nothing at all. */
+  none?: string;
   /** Folders of the albums waiting to go on the phone. */
   phoneAdds?: string[];
   /** Where there is a cable to put them there with. Must be stable. */
@@ -61,6 +63,7 @@ function HomeGridImpl({
   onAddToPlaylist,
   currentAlbumId,
   size,
+  none = "No albums yet.",
   phoneAdds,
   onPhone,
 }: HomeGridProps) {
@@ -126,7 +129,7 @@ function HomeGridImpl({
     >
       {items.length === 0 ? (
         <div className="px-2 py-4 text-sm text-muted">
-          {filter.trim() ? "No albums match." : "No albums yet."}
+          {filter.trim() ? "No albums match." : none}
         </div>
       ) : (
         // One grid for every year, so a year starts right after the last one ends.

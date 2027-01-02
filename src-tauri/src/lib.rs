@@ -21,7 +21,9 @@ mod relink;
 mod shape;
 mod share;
 mod stars;
+mod store;
 mod tools;
+mod wifi;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -40,6 +42,7 @@ use unicode_normalization::UnicodeNormalization;
 use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use store::Store;
 use tauri::{AppHandle, Emitter, Manager, State};
 use walkdir::WalkDir;
 
@@ -426,11 +429,12 @@ fn source_readable(p: &Path) -> bool {
 /// for them. Those are not rebuilt: an empty mount point left behind by an
 /// ejected drive, or a folder the OS let us open but not walk, looks exactly
 /// like this, and rebuilding would delete the whole collection. A collection
-/// that really is empty can be cleared by removing its roots.json entry.
+/// that really is empty can be cleared by removing its roots.json entry. Music
+/// from a computer does all go when the last of it is taken off there.
 fn emptied_sources(found: &[(String, usize)], indexed: &HashMap<String, i64>) -> Vec<String> {
     found
         .iter()
-        .filter(|(name, n)| *n == 0 && indexed.get(name).copied().unwrap_or(0) > 0)
+        .filter(|(name, n)| *n == 0 && name != SYNCED && indexed.get(name).copied().unwrap_or(0) > 0)
         .map(|(name, _)| name.clone())
         .collect()
 }
@@ -445,7 +449,30 @@ fn main_source_name(app: &AppHandle) -> String {
 }
 
 fn library_sources_for(app: &AppHandle) -> Vec<LibrarySource> {
-    library_sources_from(&read_music_root(app), &load_suite_roots())
+    #[allow(unused_mut)]
+    let mut all = library_sources_from(&read_music_root(app), &load_suite_roots());
+    #[cfg(target_os = "android")]
+    all.extend(synced_source(&all));
+    all
+}
+
+/// The music a computer put on this phone (store.rs).
+pub const SYNCED: &str = "From the computer";
+
+/// Made if it isn't there, so that "no music in it" can be told from "gone".
+#[cfg(target_os = "android")]
+fn synced_source(others: &[LibrarySource]) -> Option<LibrarySource> {
+    let dir = fs::canonicalize("/sdcard").ok()?.join(store::MUSIC);
+    fs::create_dir_all(&dir).ok()?;
+    // Somebody may have picked a folder that holds it.
+    let held = others.iter().any(|s| dir.starts_with(&s.path));
+    (!held).then(|| LibrarySource {
+        name: SYNCED.into(),
+        path: dir.to_string_lossy().into_owned(),
+        primary: false,
+        exists: true,
+        covers: None,
+    })
 }
 
 /// The source a path lives under (deepest match, component-wise).
@@ -2347,14 +2374,38 @@ async fn load_listening(
 }
 
 /// What the Phone window shows (phone.rs).
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct PhoneLook {
     /// "none", "closed" (plugged in, sharing nothing) or "open".
     cable: &'static str,
+    /// The phone's name, if it is there over Wi-Fi.
+    over: Option<String>,
+    /// Those paired with this computer.
+    phones: Vec<wifi::Peer>,
     free: Option<u64>,
-    albums: Vec<phone::OnPhone>,
-    wanted: Vec<phone::Wanted>,
+    #[serde(flatten)]
+    look: phone::Look,
+}
+
+/// What the Phone window has chosen.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PhoneAsk {
+    /// An album's folder, or a track's file.
+    add: Vec<String>,
+    remove: Vec<String>,
+    follows: Vec<FollowAsk>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FollowAsk {
+    kind: String,
+    id: String,
+    name: String,
+    /// What a playlist holds. `None` if its file can't be read.
+    #[serde(default)]
+    entries: Option<Vec<relink::Entry>>,
 }
 
 /// Where GNOME opens a phone.
@@ -2362,82 +2413,210 @@ fn phone_mounts() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_default().join("gvfs")
 }
 
-fn phone_free(music: &Path) -> Option<u64> {
-    let out = std::process::Command::new("df").args(["-B1", "--output=avail"]).arg(music).output().ok()?;
-    String::from_utf8_lossy(&out.stdout).lines().nth(1)?.trim().parse().ok()
-}
-
-/// The albums in these folders: their audio, and the cover beside it. `None`
-/// for one the library doesn't have, or whose files aren't there now.
-fn phone_albums(
+/// The album in `dir` as it goes to a phone: as it is listed here, with what only
+/// a merged copy has (copies.rs). `only` these files of it, if given.
+fn phone_album(
     conn: &Connection,
     sources: &[LibrarySource],
-    dirs: &[String],
-) -> Result<Vec<(String, Option<phone::Album>)>, String> {
-    // As the album is listed here: with what only a merged copy has (copies.rs).
-    let mut stmt = conn
-        .prepare(
-            "SELECT t.path, a.dir, a.cover_path FROM tracks t JOIN albums a ON a.id = t.album_id
-              WHERE (a.dir = ?1 OR a.merged_into = (SELECT id FROM albums WHERE dir = ?1))
-                AND t.is_video = 0 AND t.spare = 0
-              ORDER BY a.dir <> ?1, a.dir, t.path",
+    dir: &str,
+    only: Option<&HashSet<String>>,
+) -> Result<Option<phone::Album>, String> {
+    // A track left out of the list comes last, so that it changes no names.
+    let rows = conn
+        .prepare_cached(
+            "SELECT t.path, a.dir, a.cover_path, t.spare FROM tracks t JOIN albums a ON a.id = t.album_id
+              WHERE t.album_id IN (SELECT id FROM albums WHERE dir = ?1 UNION ALL
+                                   SELECT id FROM albums WHERE merged_into = (SELECT id FROM albums WHERE dir = ?1))
+                AND t.is_video = 0
+              ORDER BY t.spare, a.dir <> ?1, a.dir, t.path",
         )
-        .map_err(|e| e.to_string())?;
-    dirs.iter()
-        .map(|dir| {
-            let rows = stmt
-                .query_map([dir], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
-                })
-                .and_then(|r| r.collect::<Result<Vec<_>, _>>())
-                .map_err(|e| e.to_string())?;
-            let album = source_for_path(sources, dir).and_then(|s| {
-                let rel = phone::place(Path::new(dir).strip_prefix(&s.path).ok()?);
-                if rel.is_empty() || rows.is_empty() {
-                    return None;
-                }
-                let cover = rows.iter().find_map(|(_, d, c)| Some((c.as_ref()?, d))).filter(|(c, d)| Path::new(c).starts_with(d));
-                // All in the album's one folder there, so that it is one album.
-                let mut taken = std::collections::HashSet::new();
-                let files = rows
-                    .iter()
-                    .map(|(p, d, _)| (p, d))
-                    .chain(cover)
-                    .map(|(p, d)| {
-                        let p = Path::new(p);
-                        let name = format!("{rel}/{}", phone::place(p.strip_prefix(d).ok()?));
-                        let mut path = name.clone();
-                        let mut n = 2;
-                        while !taken.insert(phone::key(&path)) {
-                            let end = Path::new(&name).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-                            path = format!("{} ({n}){end}", name.strip_suffix(&end)?);
-                            n += 1;
-                        }
-                        Some((p.to_path_buf(), phone::Put { path, size: fs::metadata(p).ok()?.len() }))
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                Some(phone::Album { rel, files })
-            });
-            Ok((dir.clone(), album))
+        .and_then(|mut st| {
+            st.query_map([dir], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, bool>(3)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()
         })
-        .collect()
+        .map_err(|e| e.to_string())?;
+    let Some(source) = source_for_path(sources, dir) else { return Ok(None) };
+    let Ok(inside) = Path::new(dir).strip_prefix(&source.path) else { return Ok(None) };
+    let rel = phone::place(inside);
+    if rel.is_empty() {
+        return Ok(None);
+    }
+    // All in the album's one folder there, so that it is one album.
+    let mut taken = HashSet::new();
+    let mut place = |p: &str, d: &str| -> Option<String> {
+        let name = format!("{rel}/{}", phone::place(Path::new(p).strip_prefix(d).ok()?));
+        let end = Path::new(&name).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+        let (mut path, mut n) = (name.clone(), 2);
+        while !taken.insert(phone::key(&path)) {
+            path = format!("{} ({n}){end}", name.strip_suffix(&end)?);
+            n += 1;
+        }
+        Some(path)
+    };
+    let cover = rows.iter().find_map(|r| Some((r.2.as_ref()?, &r.1))).filter(|(c, d)| Path::new(c).starts_with(d));
+    let cover = cover.and_then(|(c, d)| Some((c, place(c, d)?)));
+    let mut out = phone::Album { rel: rel.clone(), whole: only.is_none(), ..Default::default() };
+    let mut put = |from: &str, path: String| match fs::metadata(from) {
+        Ok(m) => out.files.push((PathBuf::from(from), phone::Put { path, size: m.len() })),
+        Err(_) => out.absent.push(path),
+    };
+    let mut any = false;
+    for (p, d, _, spare) in &rows {
+        let Some(path) = place(p, d) else { continue };
+        if only.map_or(!spare, |o| o.contains(p)) {
+            any = true;
+            put(p, path);
+        }
+    }
+    if let Some((c, path)) = cover.filter(|_| any) {
+        put(c, path);
+    }
+    Ok(any.then_some(out))
 }
 
+/// The folder of the album that `path`, a track or an album's folder, is
+/// listed in.
+fn listed_in(conn: &Connection, path: &str) -> Result<Option<(String, bool)>, String> {
+    conn.prepare_cached(
+        "SELECT COALESCE(m.dir, a.dir), a.dir = ?1 FROM albums a LEFT JOIN albums m ON m.id = a.merged_into
+          WHERE a.id = COALESCE((SELECT id FROM albums WHERE dir = ?1), (SELECT album_id FROM tracks WHERE path = ?1))",
+    )
+    .and_then(|mut st| st.query_row([path], |r| Ok((r.get(0)?, r.get(1)?))).optional())
+    .map_err(|e| e.to_string())
+}
+
+fn phone_choice(conn: &Connection, sources: &[LibrarySource], ask: PhoneAsk) -> Result<phone::Choice, String> {
+    let mut out = phone::Choice { remove: ask.remove, ..Default::default() };
+    for path in ask.add {
+        let album = match listed_in(conn, &path)? {
+            None => None,
+            Some((dir, true)) => phone_album(conn, sources, &dir, None)?,
+            Some((dir, false)) => phone_album(conn, sources, &dir, Some(&HashSet::from([path.clone()])))?,
+        };
+        out.add.push((path, album.filter(|a| a.absent.is_empty())));
+    }
+    let named = collections_from(conn);
+    for f in ask.follows {
+        let mut albums = Vec::new();
+        let (mut name, mut missing) = (f.name, 0);
+        if f.kind == "playlist" {
+            let mut of: BTreeMap<String, HashSet<String>> = BTreeMap::new();
+            for t in relink::find(conn, f.entries.as_deref().unwrap_or_default()).map_err(|e| e.to_string())? {
+                match t {
+                    None => missing += 1,
+                    Some(t) => {
+                        if let Some((dir, _)) = listed_in(conn, &t.path)? {
+                            of.entry(dir).or_default().insert(t.path);
+                        }
+                    }
+                }
+            }
+            for (dir, only) in of {
+                albums.extend(phone_album(conn, sources, &dir, Some(&only))?);
+            }
+        } else if let Some(c) = named.iter().find(|c| c.id.to_string() == f.id) {
+            name = c.name.clone();
+            let dirs = conn
+                .prepare("SELECT dir, collections FROM albums WHERE merged_into IS NULL AND collections IS NOT NULL")
+                .and_then(|mut st| st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<(String, String)>, _>>())
+                .map_err(|e| e.to_string())?;
+            for (dir, ids) in dirs {
+                if serde_json::from_str::<Vec<i64>>(&ids).is_ok_and(|v| v.contains(&c.id)) {
+                    albums.extend(phone_album(conn, sources, &dir, None)?);
+                }
+            }
+        }
+        // Holding nothing at all is taken for not being found: its music stays.
+        out.follows.push(phone::Asked {
+            follow: phone::Follow::new(&f.kind, &f.id, &name),
+            albums: (!albums.is_empty()).then_some(albums),
+            missing,
+        });
+    }
+    Ok(out)
+}
+
+/// The phone as last read: listing its files takes a while over the cable.
+static PHONE_SEEN: Mutex<Option<phone::Phone>> = Mutex::new(None);
+
+/// The phone over Wi-Fi, while it answers.
+static WIFI: Mutex<Option<Arc<wifi::Remote>>> = Mutex::new(None);
+
+/// The phone at the other end: of the cable if there is one, or else over
+/// Wi-Fi, where the window's first question connects.
+fn phone_at(app: &AppHandle) -> Result<Arc<dyn Store>, &'static str> {
+    match phone::find(&phone_mounts()) {
+        phone::Cable::Open(s) => return Ok(Arc::new(store::Folder(s))),
+        phone::Cable::Closed if WIFI.lock().is_ok_and(|w| w.is_none()) => return Err("closed"),
+        _ => {}
+    }
+    let mut wifi = WIFI.lock().map_err(|_| "none")?;
+    // A line that was idle for long may have been closed.
+    let again = |_: &Arc<wifi::Remote>| wifi::reach(&*wifi_keys(app).ok()?, false).map(Arc::new);
+    let there = wifi.as_ref().and_then(|w| if w.alive() { Some(w.clone()) } else { again(w) });
+    *wifi = there.clone();
+    there.map(|w| w as Arc<dyn Store>).ok_or("none")
+}
+
+fn phone_here(app: &AppHandle) -> Result<Arc<dyn Store>, String> {
+    phone_at(app).map_err(|_| "The phone isn't connected any more.".into())
+}
+
+/// This device's key and those it is paired with.
+fn wifi_keys(app: &AppHandle) -> Result<Arc<wifi::Keys>, String> {
+    static KEYS: Mutex<Option<Arc<wifi::Keys>>> = Mutex::new(None);
+    let mut keys = KEYS.lock().map_err(|e| e.to_string())?;
+    if let Some(k) = &*keys {
+        return Ok(k.clone());
+    }
+    let name = if cfg!(debug_assertions) { "paired-dev.json" } else { "paired.json" };
+    let k = Arc::new(wifi::Keys::open(app_data_dir(app)?.join(name))?);
+    *keys = Some(k.clone());
+    Ok(k)
+}
+
+/// Look for a paired phone: where it was last, and now and then anywhere at home.
+fn wifi_look_for(app: &AppHandle) -> Result<(), String> {
+    static TURN: AtomicUsize = AtomicUsize::new(0);
+    let keys = wifi_keys(app)?;
+    let found = wifi::reach(&keys, TURN.fetch_add(1, Ordering::Relaxed) % 3 == 0);
+    *WIFI.lock().map_err(|e| e.to_string())? = found.map(Arc::new);
+    Ok(())
+}
+
+/// The playlists and collections followed on the phone. Reads it afresh.
 #[tauri::command(async)]
-fn phone_look(app: AppHandle, add: Vec<String>) -> Result<PhoneLook, String> {
-    let none = |cable| PhoneLook { cable, free: None, albums: vec![], wanted: vec![] };
-    let music = match phone::find(&phone_mounts()) {
-        phone::Cable::None => return Ok(none("none")),
-        phone::Cable::Closed => return Ok(none("closed")),
-        phone::Cable::Open(m) => m,
+fn phone_follows(app: AppHandle) -> Result<Vec<FollowAsk>, String> {
+    let mut seen = PHONE_SEEN.lock().map_err(|e| e.to_string())?;
+    if phone_at(&app).is_err() {
+        wifi_look_for(&app)?;
+    }
+    *seen = match phone_at(&app) {
+        Ok(s) => Some(phone::Phone::read(&*s)?),
+        Err(_) => None,
     };
-    let add = phone_albums(&open(&app)?, &library_sources_for(&app), &add)?;
-    Ok(PhoneLook {
-        cable: "open",
-        free: phone_free(&music),
-        albums: phone::on_phone(&music)?,
-        wanted: phone::wanted(&music, &add)?,
-    })
+    let follows = seen.iter().flat_map(|p| p.follows());
+    Ok(follows.map(|f| FollowAsk { kind: f.kind.clone(), id: f.id.clone(), name: f.name.clone(), entries: None }).collect())
+}
+
+/// What Sync would do, going by what `phone_follows` read.
+#[tauri::command(async)]
+fn phone_look(app: AppHandle, ask: PhoneAsk) -> Result<PhoneLook, String> {
+    let phones = wifi_keys(&app)?.peers();
+    let phone = match phone_at(&app) {
+        Ok(s) => s,
+        Err(cable) => return Ok(PhoneLook { cable, phones, ..Default::default() }),
+    };
+    let choice = phone_choice(&open(&app)?, &library_sources_for(&app), ask)?;
+    let mut seen = PHONE_SEEN.lock().map_err(|e| e.to_string())?;
+    if seen.as_ref().is_none_or(|p| p.id != phone.id()) {
+        *seen = Some(phone::Phone::read(&*phone)?);
+    }
+    let look = seen.as_ref().map(|p| p.look(&choice)).unwrap_or_default();
+    let over = phones.iter().find(|p| phone.id() == format!("wifi {}", p.key)).map(|p| p.name.clone());
+    Ok(PhoneLook { cable: "open", over, phones, free: phone.free(), look })
 }
 
 static PHONE_STOP: AtomicBool = AtomicBool::new(false);
@@ -2445,30 +2624,71 @@ static PHONE_BUSY: Mutex<()> = Mutex::new(());
 
 /// Emits `phone-progress` ({album, done, total} in bytes) as it copies.
 #[tauri::command(async)]
-fn phone_sync(app: AppHandle, add: Vec<String>, remove: Vec<String>) -> Result<phone::Done, String> {
+fn phone_sync(app: AppHandle, ask: PhoneAsk) -> Result<phone::Done, String> {
     let _one = PHONE_BUSY.try_lock().map_err(|_| "A sync is already running.".to_string())?;
     PHONE_STOP.store(false, Ordering::Relaxed);
-    let phone::Cable::Open(music) = phone::find(&phone_mounts()) else {
-        return Err("The phone isn't connected any more.".into());
-    };
-    let found = phone_albums(&open(&app)?, &library_sources_for(&app), &add)?;
-    let total: u64 = phone::wanted(&music, &found)?.iter().filter(|w| w.what == "add").map(|w| w.bytes).sum();
-    let albums: Vec<phone::Album> = found.into_iter().filter_map(|(_, a)| a).collect();
+    let store = phone_here(&app)?;
+    let choice = phone_choice(&open(&app)?, &library_sources_for(&app), ask)?;
+    let phone = phone::Phone::read(&*store)?;
+    let total = phone.look(&choice).add.bytes;
     let mut done = 0;
-    phone::sync(&music, phone_free(&music), &albums, &remove, &mut |i, n| {
+    phone::sync(&*store, phone, store.free(), &choice, &mut |album, n| {
         done += n;
-        let _ = app.emit(
-            "phone-progress",
-            serde_json::json!({ "album": albums[i].rel, "done": done, "total": total }),
-        );
+        let _ = app.emit("phone-progress", serde_json::json!({ "album": album, "done": done, "total": total }));
         !PHONE_STOP.load(Ordering::Relaxed)
     })
+}
+
+/// Pair with the phone that shows this code.
+#[tauri::command(async)]
+fn wifi_pair(app: AppHandle, code: String, address: Option<String>) -> Result<(), String> {
+    let phone = wifi::pair(&*wifi_keys(&app)?, &code, address.as_deref(), &device_name())?;
+    *WIFI.lock().map_err(|e| e.to_string())? = Some(Arc::new(phone));
+    Ok(())
+}
+
+/// On a phone: waiting for a computer, while its Sync window is open.
+static WAITING: Mutex<Option<wifi::Listener>> = Mutex::new(None);
+
+#[tauri::command(async)]
+fn wifi_forget(app: AppHandle, key: String) -> Result<(), String> {
+    if let Some(l) = &*WAITING.lock().map_err(|e| e.to_string())? {
+        return l.forget(&key);
+    }
+    WIFI.lock().map_err(|e| e.to_string())?.take_if(|w| w.peer.key == key);
+    wifi_keys(&app)?.forget(&key)
+}
+
+/// `dir` is nplay's folder on this phone, `name` what the phone is called.
+#[tauri::command(async)]
+fn wifi_wait(app: AppHandle, dir: String, name: String) -> Result<wifi::Waiting, String> {
+    if !cfg!(target_os = "android") {
+        return Err("only on a phone".into());
+    }
+    let mut w = WAITING.lock().map_err(|e| e.to_string())?;
+    if w.is_none() {
+        *w = Some(wifi::Listener::start(wifi_keys(&app)?, storage_of(&dir)?.0, &name, wifi::PORT)?);
+    }
+    Ok(w.as_ref().map(|l| l.now()).unwrap_or_default())
+}
+
+#[tauri::command(async)]
+fn wifi_close() -> Result<(), String> {
+    WAITING.lock().map_err(|e| e.to_string())?.take();
+    Ok(())
+}
+
+/// The phone's storage that `dir`, nplay's folder in it, is in.
+fn storage_of(dir: &str) -> Result<store::Folder, String> {
+    let dir = Path::new(dir);
+    let top = dir.ancestors().nth(3).filter(|t| t.join(store::OURS) == dir);
+    top.map(|t| store::Folder(t.into())).ok_or_else(|| "nplay's folder on this phone isn't where it was expected".into())
 }
 
 /// On a phone: leave its listening in `dir` for the computer (share.rs).
 #[tauri::command]
 async fn share_leave(app: AppHandle, dir: String, playlists: Vec<listening::Chosen>) -> Result<(), String> {
-    with_library(app, move |c| share::leave(c, Path::new(&dir), &suite_shared_dir()?, &playlists)).await
+    with_library(app, move |c| share::leave(c, &storage_of(&dir)?, &suite_shared_dir()?, &playlists)).await
 }
 
 /// On a phone: take in what the computer left in `dir`.
@@ -2479,27 +2699,21 @@ async fn share_take(app: AppHandle, dir: String, playlists: Vec<listening::Chose
         return Err("only on a phone".into());
     }
     let (places, small) = (listening_places(&app)?, small_covers_dir(&app)?);
-    with_library(app, move |c| share::take(c, Path::new(&dir), &suite_shared_dir()?, &small, &places, &playlists)).await
-}
-
-/// nplay's folder on the phone at the other end of the cable.
-fn share_dir() -> Result<PathBuf, String> {
-    let phone::Cable::Open(music) = phone::find(&phone_mounts()) else {
-        return Err("The phone isn't connected any more.".into());
-    };
-    Ok(music.parent().unwrap_or(&music).join(share::FOLDER))
+    with_library(app, move |c| share::take(c, &storage_of(&dir)?, &suite_shared_dir()?, &small, &places, &playlists)).await
 }
 
 #[tauri::command]
 async fn share_look(app: AppHandle, playlists: Vec<listening::Chosen>) -> Result<share::Look, String> {
+    let to = app.clone();
     let places = listening_places(&app)?;
     let keep = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("phone-listening.json");
-    with_library(app, move |c| share::look(c, &share_dir()?, &suite_shared_dir()?, &keep, &places, &playlists)).await
+    with_library(app, move |c| share::look(c, &*phone_here(&to)?, &suite_shared_dir()?, &keep, &places, &playlists)).await
 }
 
 #[tauri::command]
 async fn share_send(app: AppHandle, playlists: Vec<listening::Chosen>) -> Result<bool, String> {
-    with_library(app, move |c| share::send(c, &share_dir()?, &suite_shared_dir()?, &playlists)).await
+    let to = app.clone();
+    with_library(app, move |c| share::send(c, &*phone_here(&to)?, &suite_shared_dir()?, &playlists)).await
 }
 
 /// Send the discography with small covers. False if it was stopped.
@@ -2511,7 +2725,7 @@ async fn share_send_discography(app: AppHandle) -> Result<bool, String> {
     with_library(app, move |c| {
         let _one = PHONE_BUSY.try_lock().map_err(|_| "A sync is already running.".to_string())?;
         PHONE_STOP.store(false, Ordering::Relaxed);
-        let (dir, shared) = (share_dir()?, suite_shared_dir()?);
+        let (phone, shared) = (phone_here(&to)?, suite_shared_dir()?);
         let tell = |album: &str, done: u64, total: u64| {
             let _ = to.emit("phone-progress", serde_json::json!({ "album": album, "done": done, "total": total }));
         };
@@ -2520,10 +2734,10 @@ async fn share_send_discography(app: AppHandle) -> Result<bool, String> {
         apply_cover_marks(c, &sources)?;
         let stamp = share::stamp(&shared).ok_or("ndisc hasn't written a discography here yet")?;
         carry::save(c, &shared, &sources, &made, carry::small_jpeg)?;
-        let total = phone::size(&made).unwrap_or(0);
+        let total = fs::metadata(&made).map(|m| m.len()).map_err(|e| e.to_string())?;
         let name = format!("{}{}.json", share::DISCOGRAPHY, stamp.hash);
         let mut done = 0;
-        let sent = phone::copy(&made, &dir.join(&name), total, &mut |n| {
+        let sent = phone.put(&made, &format!("{}/{name}", store::OURS), total, &mut |n| {
             done += n;
             tell("Discography", done, total);
             !PHONE_STOP.load(Ordering::Relaxed)
@@ -2531,10 +2745,10 @@ async fn share_send_discography(app: AppHandle) -> Result<bool, String> {
         let _ = fs::remove_file(&made);
         match sent {
             Ok(()) => {
-                share::clear(&dir, share::DISCOGRAPHY, Some(&name));
+                share::clear(&*phone, share::DISCOGRAPHY, Some(&name))?;
                 Ok(true)
             }
-            Err(e) if e == phone::STOPPED => Ok(false),
+            Err(e) if e == store::STOPPED => Ok(false),
             Err(e) => Err(e),
         }
     })
@@ -2542,8 +2756,8 @@ async fn share_send_discography(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command(async)]
-fn share_ask_for_scan() -> Result<(), String> {
-    share::ask_for_scan(&share_dir()?)
+fn share_ask_for_scan(app: AppHandle) -> Result<(), String> {
+    share::ask_for_scan(&*phone_here(&app)?)
 }
 
 #[tauri::command]
@@ -3511,9 +3725,14 @@ pub fn run() {
             set_cue_star,
             list_stars,
             save_listening,
+            phone_follows,
             phone_look,
             phone_sync,
             phone_stop,
+            wifi_pair,
+            wifi_forget,
+            wifi_wait,
+            wifi_close,
             share_leave,
             share_take,
             share_look,

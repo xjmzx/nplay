@@ -18,7 +18,7 @@ import {
 // The n-suite version chip (SUITE.md § top-bar grammar + Version format).
 // Shows major.minor.patch only; the full version sits in the tooltip.
 // Clicking opens a small popover: update status, a link to the newer release
-// when there is one, "Check now", and the on/off switch for the daily check.
+// when there is one, "Check GitHub", and the on/off switch for the daily check.
 // A newer release puts a dot on the chip's corner — positioned absolutely so
 // the chip keeps its fixed width.
 
@@ -26,7 +26,7 @@ const FIRST_CHECK_DELAY_MS = 10_000;
 
 // Dev builds don't check on their own (dev/install isolation). Set
 // VITE_UPDATE_TEST_VERSION=0.0.1 in a dev run to exercise the dot and link;
-// "Check now" works in dev regardless.
+// "Check GitHub" works in dev regardless.
 const TEST_VERSION = import.meta.env.DEV
   ? (import.meta.env.VITE_UPDATE_TEST_VERSION as string | undefined)
   : undefined;
@@ -119,7 +119,7 @@ export function VersionChip({ version, extra }: { version: string; extra?: React
     status = newer ? (
       <span className="text-fg">v{newer.version} is available</span>
     ) : latest ? (
-      <span>Up to date — latest release is v{latest.version}</span>
+      <span title={`Latest release: v${latest.version}`}>Up to date</span>
     ) : (
       <span>No releases published yet</span>
     );
@@ -183,9 +183,9 @@ export function VersionChip({ version, extra }: { version: string; extra?: React
               <TickBox
                 checked={enabled}
                 onChange={setEnabled}
-                ariaLabel="Check GitHub for new releases daily"
+                ariaLabel="Receive updates: ask GitHub daily"
               />
-              <span>Check daily</span>
+              <span title="Asks GitHub once a day, which sees this device's address. Nothing is downloaded.">Receive updates</span>
             </label>
             <button
               type="button"
@@ -196,13 +196,9 @@ export function VersionChip({ version, extra }: { version: string; extra?: React
                 state.kind === "checking" && "opacity-50 cursor-default",
               )}
             >
-              <RotateCw size={11} /> Check now
+              <RotateCw size={11} /> Check GitHub
             </button>
           </div>
-          <p className="text-[10px] leading-snug">
-            Asks GitHub for the latest release; nothing is downloaded. GitHub
-            sees this computer's address when it checks.
-          </p>
         </div>
       )}
     </div>

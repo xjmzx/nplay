@@ -23,6 +23,9 @@ function mixName({ path, artist, title }: StarredTrack["mix"]): string {
   return (path.split(/[\\/]/).pop() ?? path).replace(/\.[^.]+$/, "");
 }
 
+// The mix without its album and number, as ripped files are often named in full.
+const shortMix = (name: string) => name.replace(/^.* - \d{1,3} - (?=.)/, "");
+
 // Every starred track, wherever it was starred. The ones not in this library
 // are the wants: nothing marks them as such, and each leaves once it is here.
 export function Stars({
@@ -82,7 +85,7 @@ export function Stars({
   const wants = (stars ?? []).filter((s) => s.owned.length === 0);
   const shown = wantsOnly ? wants : (stars ?? []);
   const tab = (on: boolean) =>
-    cn("px-2 py-1 text-xs", on ? "bg-accent/20 text-accent" : "bg-surface/60 text-fg/70 hover:text-fg");
+    cn("px-2 py-1 text-xs whitespace-nowrap shrink-0", on ? "bg-accent/20 text-accent" : "bg-surface/60 text-fg/70 hover:text-fg");
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 p-6" onClick={onClose}>
@@ -94,12 +97,12 @@ export function Stars({
       >
         <header className="flex items-center gap-2 px-4 py-3 border-b border-surface">
           <Star size={16} className="text-accent shrink-0" />
-          <h2 className="text-sm font-semibold text-fg flex-1">Of interest</h2>
+          <h2 className="text-sm font-semibold text-fg flex-1 truncate">Of interest</h2>
           <button onClick={() => setWantsOnly(false)} aria-pressed={!wantsOnly} className={tab(!wantsOnly)}>
             All {stars?.length ?? ""}
           </button>
           <button onClick={() => setWantsOnly(true)} aria-pressed={wantsOnly} className={tab(wantsOnly)}>
-            Not in this library {stars ? wants.length : ""}
+            Not here {stars ? wants.length : ""}
           </button>
           <button
             onClick={onCarry}
@@ -132,10 +135,10 @@ export function Stars({
               <li key={s.id} className="flex items-center gap-3 py-2">
                 <div className={cn("min-w-0 flex-1", off.has(s.id) && "opacity-50")}>
                   <p className="text-fg/90 break-words">{s.artist ? `${s.artist} - ${s.title}` : s.title}</p>
-                  <p className="text-xs text-fg/60 break-words">
-                    in {mixName(s.mix)}
-                    {unplaced.has(s.id) && <span className="text-warn"> · its line there has changed</span>}
+                  <p className="text-xs text-fg/60 truncate" title={mixName(s.mix)}>
+                    in {shortMix(mixName(s.mix))}
                   </p>
+                  {unplaced.has(s.id) && <p className="text-xs text-warn">its line there has changed</p>}
                 </div>
                 {s.owned.length > 0 && (
                   <span role="img" aria-label={ownedTitle(s.owned)} title={ownedTitle(s.owned)} className="shrink-0 text-accent">

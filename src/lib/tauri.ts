@@ -524,35 +524,123 @@ export async function writeTo(dest: string, write: (path: string) => Promise<voi
   return (await player<{ name: string }>("deliver", { uri: dest })).name;
 }
 
-/** Whether this nplay can manage a phone over the cable: Linux opens one as a
- *  folder. (Android calls itself Linux too.) */
+/** Whether a phone on a cable can be reached: Linux opens one as a folder.
+ *  (Android calls itself Linux too.) Over Wi-Fi any computer can. */
 export const CABLE = !PHONE && /Linux/.test(navigator.userAgent);
+
+/** A playlist or collection whose music is kept on the phone. */
+export interface PhoneFollow {
+  kind: "playlist" | "collection";
+  /** The playlist's file, or ndisc's number for the collection. */
+  id: string;
+  name: string;
+}
+
+export interface PhoneAsk {
+  /** An album's folder, or a track's file. */
+  add: string[];
+  /** Albums on the phone to take off, by their folder there. */
+  remove: string[];
+  /** All that are followed from now on. A playlist with what it holds, or null
+   *  if its file can't be read. */
+  follows: (PhoneFollow & { entries?: TrackEntry[] | null })[];
+}
+
+export interface PhoneSum {
+  tracks: number;
+  bytes: number;
+}
+
+/** A device at the other end of the Wi-Fi. */
+export interface Paired {
+  key: string;
+  name: string;
+}
 
 export interface PhoneLook {
   /** "closed": plugged in, but sharing no files. */
   cable: "none" | "closed" | "open";
+  /** The phone's name, if it is there over Wi-Fi. */
+  over: string | null;
+  /** Those paired with this computer. */
+  phones: Paired[];
   free: number | null;
-  albums: { rel: string; tracks: number; bytes: number; ours: boolean; missing: number }[];
-  wanted: { dir: string; rel: string; bytes: number; what: "add" | "there" | "yours" | "gone" }[];
+  albums: {
+    rel: string;
+    tracks: number;
+    bytes: number;
+    ours: boolean;
+    missing: number;
+    /** Put there by hand, not only followed. */
+    picked: boolean;
+    wantedBy: string[];
+    /** Tracks that will go. */
+    going: number;
+  }[];
+  wanted: { dir: string; rel: string; bytes: number; what: "add" | "there" | "stays" | "yours" | "gone" }[];
+  follows: (PhoneFollow & { lost: boolean; tracks: number; missing: number; add: PhoneSum; remove: PhoneSum })[];
+  add: PhoneSum;
+  remove: PhoneSum;
+  /** Sync has something to do. */
+  changes: boolean;
 }
 
-/** What is on the phone, and what adding these albums would do. */
-export function phoneLook(add: string[]): Promise<PhoneLook> {
-  return invoke("phone_look", { add });
+/** Read the phone afresh. Gives what is followed there. */
+export function phoneFollows(): Promise<PhoneFollow[]> {
+  return invoke("phone_follows");
 }
 
+/** What is on the phone as last read, and what Sync would do. */
+export function phoneLook(ask: PhoneAsk): Promise<PhoneLook> {
+  return invoke("phone_look", { ask });
+}
+
+/** `added` and `removed` are tracks. */
 export function phoneSync(
-  add: string[],
-  remove: string[],
+  ask: PhoneAsk,
 ): Promise<{ added: number; removed: number; kept: number; stopped: boolean }> {
-  return invoke("phone_sync", { add, remove });
+  return invoke("phone_sync", { ask });
 }
 
 export function phoneStop(): Promise<void> {
   return invoke("phone_stop");
 }
 
-/** nplay's folder on this phone that a computer reaches over the cable. */
+/** Pair with the phone that shows this code. `address` if it wasn't found. */
+export function wifiPair(code: string, address: string): Promise<void> {
+  return invoke("wifi_pair", { code, address: address || null });
+}
+
+export function wifiForget(key: string): Promise<void> {
+  return invoke("wifi_forget", { key });
+}
+
+export interface WifiWaiting {
+  /** For a computer that isn't paired yet. */
+  code: string;
+  addresses: string[];
+  computers: Paired[];
+  /** The keys of those connected now. */
+  connected: string[];
+}
+
+/** On a phone: wait for a computer, until `wifiClose`. Asked again, it tells how
+ *  things are. */
+export async function wifiWait(): Promise<WifiWaiting> {
+  const { path, name } = await player<{ path: string; name: string }>("shared");
+  return invoke("wifi_wait", { dir: path, name });
+}
+
+export function wifiClose(): Promise<void> {
+  return invoke("wifi_close");
+}
+
+/** On a phone: keep the screen on. */
+export function awake(on: boolean): Promise<void> {
+  return player("awake", { on });
+}
+
+/** nplay's folder on this phone that a computer reaches. */
 export async function sharedFolder(): Promise<string> {
   return (await player<{ path: string }>("shared")).path;
 }

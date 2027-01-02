@@ -29,7 +29,8 @@ interface PlayerBarProps {
 
 // Transport lives in the header; the bottom bar is one row: the track chip
 // (only when Now playing is off screen), seek with its time readouts, volume,
-// and the stage overlay toggles. On a phone the seek has a row of its own below.
+// and the stage overlay toggles. In a narrow window the seek
+// has a row of its own below; on a phone the transport is here, under it.
 export function PlayerBar({
   track,
   album,
@@ -135,7 +136,7 @@ export function PlayerBar({
           )}
         </div>
       )}
-      <div className="flex-1 min-w-0 flex flex-col max-sm:order-last max-sm:basis-full">
+      <div className={cn("flex-1 min-w-0 flex flex-col max-sm:basis-full", !PHONE && "max-sm:order-last")}>
         {/* Elapsed · seek · total · volume */}
         <div className="w-full flex items-center gap-3">
           <span

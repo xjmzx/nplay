@@ -8,17 +8,15 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::listening::{self, Chosen, Outcome, Places, Run};
 use crate::merge::id_of;
-use crate::phone::with_end;
+use crate::store::{Store, OURS};
 
-/// Inside the phone's storage. Android lets nplay use it without asking.
-pub const FOLDER: &str = "Android/media/uk.fizx.nplay";
 const PHONE: &str = "from-phone-";
 const COMPUTER: &str = "from-computer-";
 pub const DISCOGRAPHY: &str = "discography-";
@@ -72,44 +70,37 @@ fn hash_of(listening: &str) -> Result<String, String> {
 }
 
 /// The file with this beginning, and what its name says.
-fn there(dir: &Path, prefix: &str) -> Option<(String, PathBuf)> {
-    fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
+fn there(store: &dyn Store, prefix: &str) -> Result<Option<(String, String)>, String> {
+    Ok(store
+        .names(OURS)?
+        .into_iter()
+        .filter_map(|(name, at)| {
             let hash = name.strip_prefix(prefix)?.strip_suffix(".json")?.to_string();
-            let at = e.metadata().and_then(|m| m.modified()).ok();
-            Some((at, hash, e.path()))
+            Some((at, hash, format!("{OURS}/{name}")))
         })
-        .max_by_key(|(at, ..)| *at)
-        .map(|(_, hash, path)| (hash, path))
+        .max()
+        .map(|(_, hash, path)| (hash, path)))
 }
 
 /// Take away the files with this beginning, but for one.
-pub fn clear(dir: &Path, prefix: &str, but: Option<&str>) {
-    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
+pub fn clear(store: &dyn Store, prefix: &str, but: Option<&str>) -> Result<(), String> {
+    for (name, _) in store.names(OURS)? {
         if name.starts_with(prefix) && but != Some(name.as_str()) {
-            let _ = fs::remove_file(e.path());
+            store.remove(&format!("{OURS}/{name}"))?;
         }
     }
+    Ok(())
 }
 
-fn put(dir: &Path, prefix: &str, hash: &str, text: &str) -> Result<(), String> {
+fn put(store: &dyn Store, prefix: &str, hash: &str, text: &str) -> Result<(), String> {
     let name = format!("{prefix}{hash}.json");
-    let to = dir.join(&name);
-    let part = with_end(&to, ".part");
-    let write = || {
-        fs::write(&part, text)?;
-        fs::rename(&part, &to)
-    };
-    write().map_err(|e| {
-        let _ = fs::remove_file(&part);
-        format!("couldn't write to nplay's folder on the phone: {e}")
-    })?;
-    clear(dir, prefix, Some(&name));
-    Ok(())
+    store.write(&format!("{OURS}/{name}"), text.as_bytes())?;
+    clear(store, prefix, Some(&name))
+}
+
+fn text(store: &dyn Store, path: &str) -> Result<String, String> {
+    let bytes = store.read(path)?.ok_or("it is gone")?;
+    String::from_utf8(bytes).map_err(|e| e.to_string())
 }
 
 fn said(conn: &Connection, key: &str) -> Result<Option<String>, String> {
@@ -128,7 +119,7 @@ const ERROR: &str = "share.error";
 // --- On the phone ------------------------------------------------------------
 
 /// Leave this phone's listening for the computer, if it isn't there already.
-pub fn leave(conn: &Connection, dir: &Path, shared: &Path, playlists: &[Chosen]) -> Result<(), String> {
+pub fn leave(conn: &Connection, store: &dyn Store, shared: &Path, playlists: &[Chosen]) -> Result<(), String> {
     let stamp = stamp(shared);
     let (listening, _) = listening::save(conn, playlists, stamp.as_ref().map(|s| s.id.clone()))?;
     let me = FromPhone {
@@ -141,10 +132,10 @@ pub fn leave(conn: &Connection, dir: &Path, shared: &Path, playlists: &[Chosen])
     };
     let of = me.discography.as_ref().map(|s| s.hash.as_str()).unwrap_or("");
     let hash = id_of(&[&hash_of(&me.listening)?, &me.took, me.error.as_deref().unwrap_or(""), of]);
-    if there(dir, PHONE).is_some_and(|(h, _)| h == hash) {
+    if there(store, PHONE)?.is_some_and(|(h, _)| h == hash) {
         return Ok(());
     }
-    put(dir, PHONE, &hash, &serde_json::to_string(&me).map_err(|e| e.to_string())?)
+    put(store, PHONE, &hash, &serde_json::to_string(&me).map_err(|e| e.to_string())?)
 }
 
 #[derive(Serialize, Default)]
@@ -160,7 +151,7 @@ pub struct Taken {
 /// Take in what the computer left. `None` when there is nothing.
 pub fn take(
     conn: &Connection,
-    dir: &Path,
+    store: &dyn Store,
     shared: &Path,
     small: &Path,
     places: &Places,
@@ -169,19 +160,19 @@ pub fn take(
     let mut out = Taken::default();
     let mut any = false;
     let mut wrong = Vec::new();
-    if let Some((_, path)) = there(dir, DISCOGRAPHY) {
+    if let Some((_, path)) = there(store, DISCOGRAPHY)? {
         any = true;
-        match fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|raw| crate::carry::load(&raw, shared, small)) {
+        match text(store, &path).and_then(|raw| crate::carry::load(&raw, shared, small)) {
             Ok(_) => out.discography = true,
             Err(e) => wrong.push(format!("Discography: {e}")),
         }
-        clear(dir, DISCOGRAPHY, None);
+        clear(store, DISCOGRAPHY, None)?;
     }
-    if let Some((hash, path)) = there(dir, COMPUTER) {
+    if let Some((hash, path)) = there(store, COMPUTER)? {
         any = true;
         let id = stamp(shared).map(|s| s.id);
         let load = || {
-            let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            let raw = text(store, &path)?;
             let file = listening::read(&raw, id.as_deref())?;
             listening::load(conn, &file, playlists, &HashMap::new(), places, Run::Apply)
         };
@@ -192,12 +183,13 @@ pub fn take(
             }
             Err(e) => wrong.push(format!("My listening: {e}")),
         }
-        clear(dir, COMPUTER, None);
+        clear(store, COMPUTER, None)?;
     }
-    if dir.join(SCAN).exists() {
+    let scan = format!("{OURS}/{SCAN}");
+    if store.size(&scan)?.is_some() {
         any = true;
         out.scan = true;
-        let _ = fs::remove_file(dir.join(SCAN));
+        store.remove(&scan)?;
     }
     if !any {
         return Ok(None);
@@ -228,10 +220,10 @@ pub struct Look {
     pub error: Option<String>,
 }
 
-fn from_phone(dir: &Path) -> Result<Option<FromPhone>, String> {
-    let Some((_, path)) = there(dir, PHONE) else { return Ok(None) };
+fn from_phone(store: &dyn Store) -> Result<Option<FromPhone>, String> {
+    let Some((_, path)) = there(store, PHONE)? else { return Ok(None) };
     let bad = |e: String| format!("couldn't read what the phone left: {e}");
-    let raw = fs::read_to_string(path).map_err(|e| bad(e.to_string()))?;
+    let raw = text(store, &path).map_err(bad)?;
     let me: FromPhone = serde_json::from_str(&raw).map_err(|e| bad(e.to_string()))?;
     if me.kind != KIND || me.version > FORMAT {
         return Err("nplay on the phone is newer than this one. Update nplay here first.".into());
@@ -253,18 +245,18 @@ fn about(mine: Option<&Stamp>, theirs: Option<&Stamp>, waiting: Option<String>) 
 /// `keep` is where the copy of the phone's listening goes.
 pub fn look(
     conn: &Connection,
-    dir: &Path,
+    store: &dyn Store,
     shared: &Path,
     keep: &Path,
     places: &Places,
     playlists: &[Chosen],
 ) -> Result<Look, String> {
     let mut out = Look { ready: false, path: None, listening: None, send: false, discography: "none", error: None };
-    let Some(me) = from_phone(dir)? else { return Ok(out) };
+    let Some(me) = from_phone(store)? else { return Ok(out) };
     out.ready = true;
     out.error = me.error.clone();
     let mine = stamp(shared);
-    out.discography = about(mine.as_ref(), me.discography.as_ref(), there(dir, DISCOGRAPHY).map(|(h, _)| h));
+    out.discography = about(mine.as_ref(), me.discography.as_ref(), there(store, DISCOGRAPHY)?.map(|(h, _)| h));
     let file = match listening::read(&me.listening, mine.as_ref().map(|s| s.id.as_str())) {
         Ok(f) => f,
         Err(e) => {
@@ -276,32 +268,32 @@ pub fn look(
     out.path = Some(keep.to_string_lossy().into_owned());
     out.listening = Some(listening::load(conn, &file, playlists, &HashMap::new(), places, Run::Preview)?);
     let (json, _) = listening::save(conn, playlists, mine.map(|s| s.id))?;
-    out.send = !has(dir, &me, &hash_of(&json)?);
+    out.send = !has(store, &me, &hash_of(&json)?)?;
     Ok(out)
 }
 
-fn has(dir: &Path, me: &FromPhone, hash: &str) -> bool {
-    match there(dir, COMPUTER) {
+fn has(store: &dyn Store, me: &FromPhone, hash: &str) -> Result<bool, String> {
+    Ok(match there(store, COMPUTER)? {
         Some((waiting, _)) => waiting == hash,
         None => me.took == hash,
-    }
+    })
 }
 
 /// Leave this computer's listening for the phone. False if it has it already.
-pub fn send(conn: &Connection, dir: &Path, shared: &Path, playlists: &[Chosen]) -> Result<bool, String> {
-    let me = from_phone(dir)?.ok_or("nplay on the phone hasn't been opened yet")?;
+pub fn send(conn: &Connection, store: &dyn Store, shared: &Path, playlists: &[Chosen]) -> Result<bool, String> {
+    let me = from_phone(store)?.ok_or("nplay on the phone hasn't been opened yet")?;
     let (json, _) = listening::save(conn, playlists, stamp(shared).map(|s| s.id))?;
     let hash = hash_of(&json)?;
-    if has(dir, &me, &hash) {
+    if has(store, &me, &hash)? {
         return Ok(false);
     }
-    put(dir, COMPUTER, &hash, &json)?;
+    put(store, COMPUTER, &hash, &json)?;
     Ok(true)
 }
 
 /// Have the phone scan its music when nplay is next open there.
-pub fn ask_for_scan(dir: &Path) -> Result<(), String> {
-    fs::write(dir.join(SCAN), "{}").map_err(|e| format!("couldn't write to nplay's folder on the phone: {e}"))
+pub fn ask_for_scan(store: &dyn Store) -> Result<(), String> {
+    store.write(&format!("{OURS}/{SCAN}"), b"{}")
 }
 
 #[cfg(test)]

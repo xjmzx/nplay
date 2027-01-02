@@ -2,7 +2,10 @@ package uk.fizx.nplay
 
 import android.app.Activity
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
+import android.provider.Settings
+import android.view.WindowManager
 import app.tauri.annotation.Command
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
@@ -77,7 +80,7 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
     activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
       ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "file"
 
-  /** The folder a computer reaches over the cable (share.rs). */
+  /** The folder a computer reaches (store.rs), and what the phone is called. */
   @Command
   @Suppress("DEPRECATION")
   fun shared(invoke: Invoke) {
@@ -85,7 +88,21 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
     if (dir == null) invoke.reject("the phone's storage isn't there")
     else {
       dir.mkdirs()
-      invoke.resolve(JSObject().apply { put("path", dir.path) })
+      val called = Settings.Global.getString(activity.contentResolver, Settings.Global.DEVICE_NAME)
+      invoke.resolve(JSObject().apply {
+        put("path", dir.path)
+        put("name", called ?: Build.MODEL)
+      })
+    }
+  }
+
+  /** Keep the screen on: Android cuts the Wi-Fi line of an app that is out of sight. */
+  @Command
+  fun awake(invoke: Invoke) {
+    val on = invoke.getArgs().getBoolean("on")
+    run(invoke) {
+      val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+      if (on) activity.window.addFlags(flag) else activity.window.clearFlags(flag)
     }
   }
 

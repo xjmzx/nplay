@@ -5,7 +5,7 @@ import { PHONE, shareLeave, shareTake, sharedFolder } from "./tauri";
 const EVERY_MS = 5000;
 const SETTLE_MS = 1500;
 
-/** On a phone: take in what the computer left over the cable, and leave this
+/** On a phone: take in what the computer left, and leave this
  *  phone's stars, tracklists and playlists for it (src-tauri/src/share.rs).
  *  `changed` is anything that differs after a change worth leaving. */
 export function useSharing({

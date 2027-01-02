@@ -18,6 +18,7 @@ import { formatTime } from "../lib/format";
 import {
   listAlbumTracks,
   revealInFileManager,
+  PHONE,
   type Album,
   type Track,
 } from "../lib/tauri";
@@ -386,13 +387,15 @@ function PlaylistImpl({
                     </span>
                   )}
                 </div>
-                <button
-                  onClick={() => revealInFileManager(t.path).catch(() => {})}
-                  title="Show in file browser"
-                  className="text-muted/50 hover:text-accent shrink-0 transition-colors"
-                >
-                  <FolderSearch size={13} />
-                </button>
+                {!PHONE && (
+                  <button
+                    onClick={() => revealInFileManager(t.path).catch(() => {})}
+                    title="Show in file browser"
+                    className="text-muted/50 hover:text-accent shrink-0 transition-colors"
+                  >
+                    <FolderSearch size={13} />
+                  </button>
+                )}
                 <button
                   onClick={() => onRemove(i)}
                   title="Remove"

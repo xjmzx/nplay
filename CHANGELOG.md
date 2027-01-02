@@ -5,6 +5,63 @@ siblings (ndisc / ndisc.view / glmps), nplay is a local player and **not** a
 participant in the ndisc Nostr wire contract, so it tracks a single axis: this
 app's own semver, below.
 
+## 0.21.0 — 2027-01-02
+
+### Changed
+
+- **On a phone, the play controls are at the bottom**, under the seek bar and
+  larger. The ♪ beside them opens what is playing: cover, format, and lyrics or
+  tracklist. It replaces the track name, the overlay buttons and the Now playing
+  panel there.
+- **On a phone, the discography is a view of its own**, beside Home. Home shows
+  only the music on the phone.
+- The version pop-up is shorter: Receive updates, and Check GitHub. My listening
+  and the starred tracks use fewer words as well.
+
+### Removed
+
+- On a phone: the track table, the spectrum (Android plays the sound itself, so
+  it was always empty), and Show in file browser in the playlist.
+
+## 0.20.1 — 2027-01-02
+
+### Fixed
+
+- Closing Sync on the phone no longer shows as an error in the Phone window, and
+  a paired phone or computer is waited for without offering a new code. Pairing
+  another one has a button of its own.
+
+## 0.20.0 — 2027-01-02
+
+### Added
+
+- **The Phone window also works over home Wi-Fi**, with everything it does over
+  the cable, and so on any computer, not only Linux. Open Sync in nplay on the
+  phone (the phone button in its header) and type the code it shows here, once.
+  After that, opening both windows is enough. Everything between them is
+  encrypted, only a paired computer gets an answer, and only while Sync is open on
+  the phone. Either side can forget the other. A connected cable is used first.
+
+### Changed
+
+- **Music put on the phone goes into nplay's own folder there**,
+  `Android/media/uk.fizx.nplay/Music`, by cable as well: Android lets nplay itself
+  manage no other. Your phone's `Music` folder is only read. nplay there shows
+  both. Other players see the music too, but Android removes it if you uninstall
+  nplay.
+
+## 0.19.0 — 2027-01-02
+
+### Added
+
+- **The phone can keep a playlist or a collection.** Find one in the Phone window
+  like a release. When it changes here, the window shows how many tracks it will
+  add and remove, and Sync brings the phone in line. A track wanted twice stays
+  until nobody wants it, and what you put there by hand stays until you remove it.
+  A playlist that can't be found here keeps its music there. The playlist itself
+  goes along with My listening.
+- **Single tracks** can be put on the phone too, with their cover.
+
 ## 0.18.0 — 2027-01-02
 
 ### Added

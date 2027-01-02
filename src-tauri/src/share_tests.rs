@@ -1,4 +1,6 @@
 use super::*;
+use crate::store::Folder;
+use std::path::PathBuf;
 use crate::stars::{self, Said};
 
 const MIX: &str = "a - one\nb - two\nc - three\n";
@@ -62,25 +64,27 @@ impl Side {
 struct Pair {
     pc: Side,
     phone: Side,
+    store: Folder,
     dir: PathBuf,
 }
 impl Pair {
     fn new(name: &str) -> Self {
         let (pc, phone) = (Side::new(&format!("{name}-pc")), Side::new(&format!("{name}-phone")));
-        let dir = phone.top.join("between");
+        let store = Folder(phone.top.join("storage"));
+        let dir = store.0.join(OURS);
         fs::create_dir_all(&dir).unwrap();
         pc.discography("me", 5);
-        Pair { pc, phone, dir }
+        Pair { pc, phone, store, dir }
     }
     fn look(&self) -> Look {
         let p = &self.pc;
-        look(&p.db, &self.dir, &p.shared(), &p.top.join("copy.json"), &p.places(), &[]).unwrap()
+        look(&p.db, &self.store, &p.shared(), &p.top.join("copy.json"), &p.places(), &[]).unwrap()
     }
     /// The phone is opened.
     fn open(&self) -> Option<Taken> {
         let p = &self.phone;
-        let t = take(&p.db, &self.dir, &p.shared(), &p.top.join("small"), &p.places(), &[]).unwrap();
-        leave(&p.db, &self.dir, &p.shared(), &[]).unwrap();
+        let t = take(&p.db, &self.store, &p.shared(), &p.top.join("small"), &p.places(), &[]).unwrap();
+        leave(&p.db, &self.store, &p.shared(), &[]).unwrap();
         t
     }
     /// Sync is pressed on the computer.
@@ -90,7 +94,7 @@ impl Pair {
         let choices = choices.iter().map(|(k, v)| (k.clone(), v.to_string())).collect();
         let file = listening::read(&raw, Some("me")).unwrap();
         listening::load(&p.db, &file, &[], &choices, &p.places(), Run::Apply).unwrap();
-        send(&p.db, &self.dir, &p.shared(), &[]).unwrap()
+        send(&p.db, &self.store, &p.shared(), &[]).unwrap()
     }
     fn files(&self) -> usize {
         fs::read_dir(&self.dir).unwrap().count()
@@ -176,7 +180,7 @@ fn the_discography_goes_over_when_it_has_changed() {
         let text = |n: &str| fs::read_to_string(s.join(n)).unwrap();
         let file = serde_json::json!({ "kind": "nplay-discography", "version": 1,
             "catalogue": text("catalogue.json"), "coverMarks": text("cover-marks.json"), "covers": { "7": "YWJj" } });
-        put(&p.dir, DISCOGRAPHY, &stamp(&s).unwrap().hash, &file.to_string()).unwrap();
+        put(&p.store, DISCOGRAPHY, &stamp(&s).unwrap().hash, &file.to_string()).unwrap();
     };
     bring("me", 6);
     assert_eq!(p.look().discography, "waiting");
@@ -205,7 +209,36 @@ fn a_file_that_was_cut_off_is_not_taken_for_one() {
     p.sync(&[]);
     assert!(p.open().unwrap().error.is_none());
     assert!(p.look().error.is_none());
-    ask_for_scan(&p.dir).unwrap();
+    ask_for_scan(&p.store).unwrap();
     assert!(p.open().unwrap().scan);
     assert!(p.open().is_none(), "once");
+}
+
+#[test]
+fn a_look_and_a_sync_at_once_wait_for_each_other() {
+    let p = Pair::new("atonce");
+    p.phone.star("One");
+    p.open();
+    // As the app has it: a file, with a line of its own for each command.
+    let file = p.pc.top.join("library.db");
+    p.pc.db.execute("VACUUM INTO ?1", [file.to_str()]).unwrap();
+    let places = p.pc.places();
+    let line = || {
+        let c = Connection::open(&file).unwrap();
+        c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;").unwrap();
+        c
+    };
+    let raw = fs::read_to_string(p.look().path.unwrap()).unwrap();
+    line();
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                let (c, f) = (line(), listening::read(&raw, Some("me")).unwrap());
+                for run in [Run::Preview, Run::Apply].into_iter().cycle().take(20) {
+                    listening::load(&c, &f, &[], &HashMap::new(), &places, run).unwrap();
+                    listening::save(&c, &[], None).unwrap();
+                }
+            });
+        }
+    });
 }

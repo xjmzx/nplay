@@ -9,7 +9,7 @@ fn main() {
     }
     // The phone's player, written in Kotlin (gen/android).
     let player = InlinedPlugin::new()
-        .commands(&["load", "restart", "pause", "resume", "stop", "seek", "status", "fetch", "outgoing", "deliver", "shared"])
+        .commands(&["load", "restart", "pause", "resume", "stop", "seek", "status", "fetch", "outgoing", "deliver", "shared", "awake"])
         .default_permission(DefaultPermissionRule::AllowAllCommands);
     tauri_build::try_build(Attributes::new().plugin("player", player)).expect("failed to run tauri-build");
 }
