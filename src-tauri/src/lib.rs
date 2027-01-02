@@ -9,6 +9,7 @@
 
 // External tools (ffmpeg/ffprobe) are resolved to an absolute path
 // before spawning — see tools.rs for why PATH alone is not enough.
+mod carry;
 mod file_decoder;
 mod listening;
 mod merge;
@@ -58,7 +59,10 @@ const COVER_NEG: &[&str] = &[
     "back", "tray", "inlay", "inside", "booklet", "spine", "label", "obi", "disc",
 ];
 
+#[cfg(not(target_os = "android"))]
 const DEFAULT_MUSIC_ROOT: &str = "/data/music";
+#[cfg(target_os = "android")]
+const DEFAULT_MUSIC_ROOT: &str = "/storage/emulated/0/Music";
 
 fn has_ext(p: &Path, set: &[&str]) -> bool {
     p.extension()
@@ -460,6 +464,9 @@ fn library_sources(app: AppHandle) -> Vec<LibrarySource> {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct CatalogueRelease {
+    /// Its number in the discography the file is of.
+    #[serde(default)]
+    id: Option<i64>,
     /// The full path on the computer that wrote the file. Empty for a release
     /// with no folder.
     #[serde(default)]
@@ -726,7 +733,52 @@ fn refresh_catalogue(app: AppHandle) -> Result<usize, String> {
     let sources = library_sources_for(&app);
     let matched = apply_catalogue(&conn, &sources);
     let _ = apply_cover_marks(&conn, &sources);
+    let _ = apply_small_covers(&app, &conn, &sources);
     matched
+}
+
+/// Where the covers that came with a discography are (carry.rs).
+fn small_covers_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app_data_dir(app)?.join("small-covers"))
+}
+
+fn apply_small_covers(app: &AppHandle, conn: &Connection, sources: &[LibrarySource]) -> Result<(), String> {
+    let small = small_covers_dir(app)?;
+    if !small.is_dir() {
+        return Ok(());
+    }
+    let raw = fs::read_to_string(catalogue_path()?).map_err(|e| e.to_string())?;
+    carry::use_small_covers(conn, &raw, &small, sources)
+}
+
+/// Save the discography with small covers as one file, for a phone.
+#[tauri::command]
+async fn save_discography(app: AppHandle, path: String) -> Result<carry::Counts, String> {
+    let sources = library_sources_for(&app);
+    with_library(app, move |c| {
+        apply_catalogue(c, &sources)?;
+        apply_cover_marks(c, &sources)?;
+        carry::save(c, &suite_shared_dir()?, &sources, Path::new(&path), carry::small_jpeg)
+    })
+    .await
+}
+
+/// Take such a file as this device's discography. On a phone only: on a
+/// computer ndisc writes it, and this would replace ndisc's own.
+#[tauri::command]
+async fn load_discography(app: AppHandle, path: String) -> Result<carry::Counts, String> {
+    if !cfg!(target_os = "android") {
+        return Err("on a computer the discography comes from ndisc".into());
+    }
+    let small = small_covers_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        // nplay's own copy of the picked file, and a large one.
+        let _ = fs::remove_file(&path);
+        carry::load(&raw, &suite_shared_dir()?, &small)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// The releases ndisc lists that have no music in this library, as albums with
@@ -1512,6 +1564,7 @@ fn scan_library(app: AppHandle) -> Result<ScanSummary, String> {
     // effort: a missing or stale export must never fail a scan.
     let _ = apply_catalogue(&conn, &sources);
     let _ = apply_cover_marks(&conn, &sources);
+    let _ = apply_small_covers(&app, &conn, &sources);
     // A mix that turned up gets the tracklist kept for it.
     if let Ok(places) = listening_places(&app) {
         let _ = listening::load(&conn, &Default::default(), &[], &HashMap::new(), &places, listening::Run::Arrived);
@@ -2146,7 +2199,7 @@ async fn save_track_lyrics(path: String, text: String) -> Result<String, String>
 #[tauri::command]
 async fn track_ndj(path: String) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let side = Path::new(&path).with_extension("ndj");
+        let side = ndj_file(Path::new(&path));
         match fs::metadata(&side) {
             Ok(m) if m.is_file() && m.len() <= LYRICS_MAX_BYTES => {}
             _ => return Ok(None),
@@ -2249,6 +2302,17 @@ async fn load_listening(
     .await
 }
 
+/// The playlists in nplay's own folder: where a phone keeps them.
+#[tauri::command]
+fn own_playlists(app: AppHandle) -> Result<Vec<String>, String> {
+    Ok(listening::own_playlists(Path::new(&default_playlist_dir(app)?)))
+}
+
+#[tauri::command]
+fn keep_playlist(app: AppHandle, name: String, text: String) -> Result<String, String> {
+    listening::keep_playlist(Path::new(&default_playlist_dir(app)?), &name, &text)
+}
+
 /// A name for this computer's file, so that each device has its own.
 #[tauri::command]
 fn device_name() -> String {
@@ -2276,17 +2340,35 @@ async fn sound_shape(app: AppHandle, path: String) -> Result<shape::Shape, Strin
     .map_err(|e| e.to_string())?
 }
 
+/// Where a track's tracklist is kept: beside it. Android lets an app put nothing
+/// but media there, so on a phone it is in nplay's own folder, under the same path.
+fn ndj_file(track: &Path) -> PathBuf {
+    let own = if cfg!(target_os = "android") { std::env::var_os("HOME").map(PathBuf::from) } else { None };
+    ndj_file_in(own.map(|h| h.join("tracklists")).as_deref(), track)
+}
+
+fn ndj_file_in(own: Option<&Path>, track: &Path) -> PathBuf {
+    let beside = track.with_extension("ndj");
+    match own {
+        Some(dir) => dir.join(beside.strip_prefix("/").unwrap_or(&beside)),
+        None => beside,
+    }
+}
+
 /// Temp file and rename: this is saved on every mark, and a crash part way must
 /// not cost the times already there.
 fn write_ndj(track: &Path, text: &str) -> Result<(), String> {
     if !track.is_file() {
         return Err(format!("{}: no such track", track.display()));
     }
-    let side = track.with_extension("ndj");
+    let side = ndj_file(track);
     if side == track {
         return Err("refusing to overwrite the track itself".to_string());
     }
-    let tmp = track.with_extension("ndj.tmp");
+    if let Some(dir) = side.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let tmp = side.with_extension("ndj.tmp");
     let done = fs::write(&tmp, text).and_then(|_| fs::rename(&tmp, &side));
     done.map_err(|e| {
         let _ = fs::remove_file(&tmp);
@@ -2297,6 +2379,14 @@ fn write_ndj(track: &Path, text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod ndj_tests {
     use super::*;
+
+    #[test]
+    fn a_phone_keeps_it_in_its_own_folder() {
+        let at = |own: Option<&str>, t: &str| ndj_file_in(own.map(Path::new), Path::new(t));
+        assert_eq!(at(None, "/Music/A/01 - Mix vol. 2.mp3"), Path::new("/Music/A/01 - Mix vol. 2.ndj"));
+        assert_eq!(at(Some("/own"), "/Music/A/01 - Mix vol. 2.mp3"), Path::new("/own/Music/A/01 - Mix vol. 2.ndj"));
+        assert_ne!(at(Some("/own"), "/Music/A/Mix.mp3"), at(Some("/own"), "/Music/B/Mix.mp3"));
+    }
 
     #[test]
     fn writes_beside_the_track_and_only_there() {
@@ -2318,6 +2408,10 @@ mod ndj_tests {
 /// Default folder for playlist files — the user's Strawberry playlist dir.
 #[tauri::command]
 fn default_playlist_dir(app: AppHandle) -> Result<String, String> {
+    // Android allows no playlist files in the music folder.
+    if cfg!(target_os = "android") {
+        return Ok(app_data_dir(&app)?.join("playlists").to_string_lossy().into_owned());
+    }
     let dir = app
         .path()
         .home_dir()
@@ -2939,7 +3033,6 @@ fn audio_spectrum(spec: State<Arc<SpectrumShared>>) -> Vec<f32> {
     spec.bars.lock().map(|b| b.clone()).unwrap_or_default()
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 // --- loopback media server ------------------------------------------------
 // WebKit2GTK can't play local media over app URI schemes (asset:// →
 // MediaError 4), so the webview <video> element streams from a tiny
@@ -3091,11 +3184,30 @@ fn spawn_media_server() -> std::io::Result<u16> {
     Ok(port)
 }
 
+/// The window talks to Android's player directly; this only makes it known.
+#[cfg(target_os = "android")]
+fn phone_player<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("player")
+        .setup(|_app, api| {
+            api.register_android_plugin("uk.fizx.nplay", "PlayerPlugin")?;
+            Ok(())
+        })
+        .build()
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(phone_player());
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            // Android has no home folder: the suite's files go in the app's own.
+            #[cfg(target_os = "android")]
+            std::env::set_var("HOME", app_data_dir(app.handle())?);
+
             // Cache dir for ffmpeg-extracted video audio (disposable).
             let cache = app
                 .path()
@@ -3106,6 +3218,11 @@ pub fn run() {
             let (tx, rx) = std::sync::mpsc::channel::<AudioCmd>();
             let shared = Arc::new(AudioShared::default());
             let spectrum = Arc::new(SpectrumShared::new());
+            // On a phone Android's own player does this (Player.kt): it has to go
+            // on with the screen off.
+            #[cfg(target_os = "android")]
+            drop((rx, cache));
+            #[cfg(not(target_os = "android"))]
             spawn_audio_thread(rx, shared.clone(), spectrum.clone(), cache);
             spawn_spectrum_thread(spectrum.clone());
             app.manage(AudioState {
@@ -3145,6 +3262,10 @@ pub fn run() {
             set_cue_star,
             list_stars,
             save_listening,
+            own_playlists,
+            keep_playlist,
+            save_discography,
+            load_discography,
             load_listening,
             device_name,
             set_star,

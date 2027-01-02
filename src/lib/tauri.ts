@@ -466,33 +466,100 @@ export interface AudioStatus {
   /** With `error`: the collection the failed file is in, when that collection
    *  is no longer there (drive ejected or unreadable). Stop, don't skip. */
   offlineSource: string | null;
+  /** On a phone: which play order the player has, and where it is in it. */
+  gen?: number;
+  row?: number;
+}
+
+/** On a phone Android's own player plays (Player.kt), and goes on by itself. */
+export const PHONE = /Android/.test(navigator.userAgent);
+
+const player = <T>(what: string, args?: Record<string, unknown>) => invoke<T>(`plugin:player|${what}`, args);
+
+export interface PhoneQueue {
+  /** Always higher than the last. */
+  gen: number;
+  /** In the order to play; `row` is the place in the playlist. */
+  items: { row: number; path: string; title: string; artist: string; album: string; cover: string | null }[];
+  at: number;
+  repeat: string;
+  /** Start the track at `at`, or only take the new order. */
+  play: boolean;
+}
+
+export function phoneLoad(queue: PhoneQueue): Promise<void> {
+  return player("load", { ...queue });
+}
+
+export interface DiscographyCounts {
+  releases: number;
+  covers: number;
+}
+
+/** The discography with small covers, in one file for a phone. */
+export function saveDiscography(path: string): Promise<DiscographyCounts> {
+  return invoke("save_discography", { path });
+}
+
+/** On a phone a picked file has no path: nplay's own copy of it. The next one
+ *  picked replaces that copy. */
+export async function readable(picked: string): Promise<string> {
+  return PHONE ? (await player<{ path: string }>("fetch", { uri: picked })).path : picked;
+}
+
+/** Write a file where the person chose, which on a phone is no path either.
+ *  Gives its name. */
+export async function writeTo(dest: string, write: (path: string) => Promise<void>): Promise<string> {
+  if (!PHONE) {
+    await write(dest);
+    return dest.split(/[\\/]/).pop() ?? dest;
+  }
+  const { path } = await player<{ path: string }>("outgoing");
+  await write(path);
+  return (await player<{ name: string }>("deliver", { uri: dest })).name;
+}
+
+/** The playlists a phone keeps in nplay's own folder. */
+export function ownPlaylists(): Promise<string[]> {
+  return invoke("own_playlists");
+}
+
+/** Save one there by name. Gives its path. */
+export function keepPlaylist(name: string, text: string): Promise<string> {
+  return invoke("keep_playlist", { name, text });
+}
+
+/** Take such a file. */
+export function loadDiscography(path: string): Promise<DiscographyCounts> {
+  return invoke("load_discography", { path });
 }
 
 export function audioPlay(path: string): Promise<void> {
-  return invoke("audio_play", { path });
+  return PHONE ? player("restart") : invoke("audio_play", { path });
 }
 export function audioPause(): Promise<void> {
-  return invoke("audio_pause");
+  return PHONE ? player("pause") : invoke("audio_pause");
 }
 export function audioResume(): Promise<void> {
-  return invoke("audio_resume");
+  return PHONE ? player("resume") : invoke("audio_resume");
 }
 export function audioStop(): Promise<void> {
-  return invoke("audio_stop");
+  return PHONE ? player("stop") : invoke("audio_stop");
 }
 export function audioSeek(seconds: number): Promise<void> {
-  return invoke("audio_seek", { seconds });
+  return PHONE ? player("seek", { seconds }) : invoke("audio_seek", { seconds });
 }
 export function audioSetVolume(volume: number): Promise<void> {
-  return invoke("audio_set_volume", { volume });
+  // A phone has its own volume buttons.
+  return PHONE ? Promise.resolve() : invoke("audio_set_volume", { volume });
 }
 export function audioStatus(): Promise<AudioStatus> {
-  return invoke("audio_status");
+  return PHONE ? player("status") : invoke("audio_status");
 }
 
 /** The playback position alone, in ms, read when asked. */
 export function audioPosition(): Promise<number> {
-  return invoke("audio_position");
+  return PHONE ? player<AudioStatus>("status").then((s) => s.positionMs) : invoke("audio_position");
 }
 
 /** Latest spectrum bar magnitudes (0..1), recomputed in Rust ~30×/s. The

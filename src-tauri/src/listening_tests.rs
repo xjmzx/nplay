@@ -252,6 +252,21 @@ fn playlists_travel_by_name_and_both_are_kept_when_both_changed() {
 }
 
 #[test]
+fn a_phone_keeps_playlists_by_name_in_its_own_folder() {
+    let dir = std::env::temp_dir().join(format!("nplay-own-lists-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    assert!(own_playlists(&dir).is_empty(), "no folder yet");
+    let b = keep_playlist(&dir, "Walk", "one").unwrap();
+    assert_eq!(keep_playlist(&dir, "walk", "two").unwrap(), b, "the same playlist");
+    assert_eq!(fs::read_to_string(&b).unwrap(), "two");
+    let out = keep_playlist(&dir, "../../Bus / train", "x").unwrap();
+    assert_eq!(Path::new(&out).parent(), Some(dir.as_path()), "never outside it: {out}");
+    fs::write(dir.join("note.txt"), "").unwrap();
+    assert_eq!(own_playlists(&dir), [out, b]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_playlist_never_lands_on_one_that_was_not_chosen_or_outside_its_folder() {
     let (mut pc, mut phone) = (Device::new("pc", &[ONE]), Device::new("phone", &[ONE]));
     pc.choose("B12", &[("Rob", "Series", "Visit")]);
@@ -304,4 +319,23 @@ fn on_a_copied_library() {
         assert_eq!(&fs::read_to_string(&to).unwrap(), text, "{}", to.display());
     }
     println!("{} tracklists arrived exactly as they were", here.len());
+}
+
+/// What a file from another device would do to a copied library, as a preview:
+/// NPLAY_TEST_DB (a copy) and NPLAY_TEST_FILE.
+#[test]
+#[ignore]
+fn a_file_shown_on_a_copied_library() {
+    let c = Connection::open(std::env::var("NPLAY_TEST_DB").unwrap()).unwrap();
+    c.execute_batch(SCHEMA).unwrap();
+    let raw = fs::read_to_string(std::env::var("NPLAY_TEST_FILE").unwrap()).unwrap();
+    for p in ["/data/", "/storage/", "/home/", ".mp3", ".flac"] {
+        assert!(!raw.contains(p), "a path travelled: {p}");
+    }
+    let places = Places { replaced: "/nonexistent".into(), playlists: "/nonexistent".into() };
+    let out = load(&c, &read(&raw, None).unwrap(), &[], &HashMap::new(), &places, Run::Preview).unwrap();
+    println!("{:?}", out.stars);
+    for i in out.tracklists.iter().chain(&out.playlists) {
+        println!("  {:?} {:?} {:?} {} {:?}", i.what, i.mine, i.theirs, i.name, i.error);
+    }
 }

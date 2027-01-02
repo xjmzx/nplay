@@ -4,7 +4,7 @@ import { cn } from "../lib/cn";
 import { PictureSettings, usePictureLook } from "./PictureSettings";
 import { SoundPicture } from "./SoundPicture";
 import { formatTime } from "../lib/format";
-import type { Album, SoundShape, Track } from "../lib/tauri";
+import { PHONE, type Album, type SoundShape, type Track } from "../lib/tauri";
 
 interface PlayerBarProps {
   track: Track | null;
@@ -29,7 +29,7 @@ interface PlayerBarProps {
 
 // Transport lives in the header; the bottom bar is one row: the track chip
 // (only when Now playing is off screen), seek with its time readouts, volume,
-// and the stage overlay toggles.
+// and the stage overlay toggles. On a phone the seek has a row of its own below.
 export function PlayerBar({
   track,
   album,
@@ -102,13 +102,13 @@ export function PlayerBar({
   const at = marks.reduce((best, t, i) => (t <= shown ? i : best), -1);
 
   return (
-    <div className="flex items-center gap-4 px-4 min-h-14 shrink-0 bg-panel border-t border-surface/60">
+    <div className="flex items-center gap-4 px-4 min-h-14 shrink-0 bg-panel border-t border-surface/60 max-sm:flex-wrap max-sm:gap-x-2 max-sm:gap-y-0 max-sm:px-3 max-sm:py-1.5">
       {/* Now-playing chip — only while the Now playing panel is off screen
           (it already shows the track). Title · artist · label, one weight and
           size, opacity stepping the hierarchy; label truncates first, then
           artist, title last. Album.label is joined from ndisc's catalogue. */}
       {showTitle && hasTrack && (
-        <div className="inline-flex items-center gap-2 min-w-0 max-w-[34%] shrink px-3 py-1 rounded-md bg-surface text-[12px] font-medium leading-none">
+        <div className="inline-flex items-center gap-2 min-w-0 max-w-[34%] shrink max-sm:max-w-none max-sm:flex-1 max-sm:py-2 px-3 py-1 rounded-md bg-surface text-[12px] font-medium leading-none">
           <span className="truncate min-w-0 text-fg" title={track?.title}>
             {track?.title ?? "—"}
           </span>
@@ -135,7 +135,7 @@ export function PlayerBar({
           )}
         </div>
       )}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 flex flex-col max-sm:order-last max-sm:basis-full">
         {/* Elapsed · seek · total · volume */}
         <div className="w-full flex items-center gap-3">
           <span
@@ -226,7 +226,7 @@ export function PlayerBar({
                     "absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 bg-accent shadow transition-opacity",
                     scrub !== null
                       ? "opacity-100"
-                      : "opacity-0 group-hover/seek:opacity-100",
+                      : "opacity-0 group-hover/seek:opacity-100 max-sm:opacity-100",
                   )}
                   style={{ left: `${pct}%` }}
                 />
@@ -240,8 +240,9 @@ export function PlayerBar({
             {formatTime(duration)}
           </span>
           {shape && <PictureSettings look={look} onChange={setLook} />}
-          <Volume2 size={15} className="text-fg/55 shrink-0 ml-1" />
-          <input
+          {/* A phone has its own volume buttons. */}
+          {!PHONE && <Volume2 size={15} className="text-fg/55 shrink-0 ml-1" />}
+          {!PHONE && <input
             type="range"
             min={0}
             max={1}
@@ -256,7 +257,7 @@ export function PlayerBar({
               // accent thumb, centered on the thin track
               "[&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:bg-accent [&::-webkit-slider-thumb]:-mt-[3px]",
             )}
-          />
+          />}
         </div>
       </div>
       {right}

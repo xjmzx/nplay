@@ -24,6 +24,7 @@ import {
   Repeat1,
   Search,
   Shuffle,
+  Smartphone,
   SkipBack,
   SkipForward,
   Square,
@@ -62,6 +63,12 @@ import {
   audioSeek,
   audioSetVolume,
   audioStatus,
+  PHONE,
+  loadDiscography,
+  readable,
+  keepPlaylist,
+  saveDiscography,
+  phoneLoad,
   audioPosition,
   audioStop,
   defaultPlaylistDir,
@@ -105,7 +112,8 @@ import {
   type LibrarySource,
 } from "./lib/tauri";
 import { buildXspf, parseXspf } from "./lib/xspf";
-import { Listening } from "./components/Listening";
+import { Listening, takeAlong } from "./components/Listening";
+import { PhonePlaylists } from "./components/PhonePlaylists";
 import { Stars } from "./components/Stars";
 import { VersionChip } from "./components/VersionChip";
 
@@ -703,6 +711,33 @@ export default function App() {
     };
   }, []);
 
+  // The discography goes to a phone as one file (carry.rs).
+  const [carrying, setCarrying] = useState<{ busy: boolean; text: string } | null>(null);
+  async function carryDiscography() {
+    try {
+      if (PHONE) {
+        const picked = await open({ multiple: false });
+        if (typeof picked !== "string") return;
+        setCarrying({ busy: true, text: "Loading…" });
+        const n = await loadDiscography(await readable(picked));
+        setShowElsewhere(true);
+        await refreshAlbums(true);
+        setCarrying({ busy: false, text: `Loaded ${n.releases.toLocaleString()} releases, ${n.covers.toLocaleString()} covers` });
+        return;
+      }
+      const dest = await save({
+        defaultPath: "discography-for-phone.json",
+        filters: [{ name: "Discography", extensions: ["json"] }],
+      });
+      if (!dest) return;
+      setCarrying({ busy: true, text: "Making small covers…" });
+      const n = await saveDiscography(dest);
+      setCarrying({ busy: false, text: `Saved ${n.releases.toLocaleString()} releases, ${n.covers.toLocaleString()} covers` });
+    } catch (e) {
+      setCarrying({ busy: false, text: String(e) });
+    }
+  }
+
   // The quick refresh: what ndisc shares, without reading the music folders.
   async function updateFromNdisc() {
     setUpdating(true);
@@ -1051,12 +1086,8 @@ export default function App() {
   }
 
   // Import a Strawberry/XSPF playlist into the working list.
-  const loadPlaylistFile = useCallback(async () => {
-    const picked = await open({
-      defaultPath: playlistDir ?? undefined,
-      filters: [{ name: "XSPF playlist", extensions: ["xspf"] }],
-    });
-    if (typeof picked !== "string" || !picked) return;
+  const [phoneLists, setPhoneLists] = useState<"open" | "save" | null>(null);
+  const openPlaylistFile = useCallback(async (picked: string) => {
     try {
       const items = parseXspf(await readTextFile(picked));
       setManualOrder(await resolveEntries(items));
@@ -1072,11 +1103,20 @@ export default function App() {
     } catch (e) {
       console.error("playlist load failed", e);
     }
-  }, [playlistDir]);
+  }, []);
+  const loadPlaylistFile = useCallback(async () => {
+    if (PHONE) return setPhoneLists("open");
+    const picked = await open({
+      defaultPath: playlistDir ?? undefined,
+      filters: [{ name: "XSPF playlist", extensions: ["xspf"] }],
+    });
+    if (typeof picked === "string" && picked) await openPlaylistFile(picked);
+  }, [playlistDir, openPlaylistFile]);
 
   // Export the working list as an .xspf (Strawberry-compatible).
   const savePlaylistFile = useCallback(async () => {
     if (!playlist.length) return;
+    if (PHONE) return setPhoneLists("save");
     const dest = await save({
       defaultPath: playlistFile ?? `${playlistDir ? playlistDir + "/" : ""}nplay.xspf`,
       filters: [{ name: "XSPF playlist", extensions: ["xspf"] }],
@@ -1089,6 +1129,11 @@ export default function App() {
       console.error("playlist save failed", e);
     }
   }, [playlist, playlistDir, playlistFile]);
+  async function savePhonePlaylist(name: string) {
+    const path = await keepPlaylist(name, buildXspf(playlist.map(toEntry), name));
+    takeAlong(path);
+    setPlaylistFile(path);
+  }
 
   // Stop = eject. Unloads the track and returns to the "Nothing playing" state
   // the app opens in — the only other way out of playback is letting the queue
@@ -1254,10 +1299,50 @@ export default function App() {
       if (videoElRef.current) videoElRef.current.volume = volume;
       return;
     }
+    // On a phone it starts with the play order, below.
+    if (PHONE) return;
     audioPlay(current.path).catch((e) => console.error("play failed", e));
     audioSetVolume(volume).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current?.path]);
+
+  // On a phone the player has the whole play order: this window sleeps when the
+  // screen is off. Tell it about every change, and follow where it went.
+  const phone = useRef<{ gen: number; row: number; path: string | null }>({ gen: 0, row: -1, path: null });
+  useEffect(() => {
+    if (!PHONE) return;
+    const seq = playableSeq();
+    const gen = Math.max(Date.now(), phone.current.gen + 1);
+    const play = current !== null && current.path !== phone.current.path;
+    phone.current = { gen, row: index, path: current?.path ?? null };
+    phoneLoad({
+      gen,
+      at: seq.indexOf(index),
+      repeat,
+      play,
+      items: seq.map((row) => {
+        const t = playlist[row];
+        const a = albumById.get(t.albumId);
+        return {
+          row,
+          path: t.path,
+          title: t.title,
+          artist: t.artist ?? a?.artist ?? "",
+          album: t.album ?? a?.album ?? "",
+          cover: a?.coverPath ?? null,
+        };
+      }),
+    }).catch((e) => console.error("play order", e));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playlist, order, shuffle, repeat, index, current?.path]);
+  const followRef = useRef<(row: number) => void>(() => {});
+  followRef.current = (row) => {
+    const track = playlist[row];
+    if (!track) return;
+    phone.current = { ...phone.current, row, path: track.path };
+    setIndex(row);
+    setNowPlaying(track);
+  };
 
   // Poll the backend for position / finished while a track is loaded.
   useEffect(() => {
@@ -1278,6 +1363,10 @@ export default function App() {
       try {
         const s = await audioStatus();
         if (!alive) return;
+        if (s.row !== undefined && s.gen === phone.current.gen && s.row !== phone.current.row) {
+          followRef.current(s.row);
+          return;
+        }
         // A failed load (undecodable / audioless video) — skip to next.
         // `false` so a broken track can't trap us under Repeat One.
         if (s.error) {
@@ -1431,11 +1520,12 @@ export default function App() {
       <header
         className="relative m-4 mb-0 shrink-0 rounded-lg bg-panel shadow-md px-4 py-3
                    flex flex-wrap items-center gap-x-3 min-[1280px]:gap-x-4 gap-y-2
-                   min-[1100px]:grid min-[1100px]:grid-cols-[1fr_auto_1fr]"
+                   min-[1100px]:grid min-[1100px]:grid-cols-[1fr_auto_1fr]
+                   max-sm:m-2 max-sm:mb-0 max-sm:px-2 max-sm:py-2"
       >
         {/* No min-w-0: the group keeps its content width, so a narrow window
             wraps the transport onto a second row instead of overlapping it. */}
-        <div className="flex items-center gap-2 min-[1280px]:gap-3 flex-1">
+        <div className="flex items-center gap-2 min-[1280px]:gap-3 flex-1 max-sm:basis-full max-sm:flex-wrap">
           {/* Theme switch: [n], drawn in the theme's own colour. */}
           <button
             type="button"
@@ -1470,6 +1560,18 @@ export default function App() {
                       className="inline-flex items-center gap-1 shrink-0 hover:text-fg transition-colors"
                     >
                       <FolderOpen size={11} /> Music folder
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="min-w-0">{carrying?.text ?? "Discography"}</span>
+                    <button
+                      type="button"
+                      onClick={carryDiscography}
+                      disabled={carrying?.busy}
+                      title={PHONE ? "A file saved by nplay on your computer" : "One file with small covers, to load in nplay on a phone"}
+                      className="inline-flex items-center gap-1 shrink-0 hover:text-fg transition-colors disabled:opacity-50"
+                    >
+                      <Smartphone size={11} /> {PHONE ? "Load from a file…" : "Save for a phone…"}
                     </button>
                   </div>
                   <p>stack: Tauri 2 + React + TS + Tailwind + SQLite</p>
@@ -1549,7 +1651,7 @@ export default function App() {
 
           {/* Library search: filters Home and the Collection. */}
           {library && (
-            <div className="relative flex-1 min-w-[5.5rem] max-w-[22rem]">
+            <div className="relative flex-1 min-w-[5.5rem] max-w-[22rem] max-sm:max-w-none">
               <Search
                 size={13}
                 className="absolute left-2 top-1/2 -translate-y-1/2 text-fg/55 pointer-events-none"
@@ -1634,11 +1736,11 @@ export default function App() {
           </button>
         </div>
 
-        <div className="flex items-center gap-1 flex-1 min-[1100px]:min-w-0 justify-end">
+        <div className="flex items-center gap-1 flex-1 min-[1100px]:min-w-0 justify-end max-sm:basis-full max-sm:flex-wrap">
           {/* Collections (lib/collections.ts), on their own between the transport
               and the right-hand buttons. */}
           {(library || view === "table") && colButtons.length > 0 && (
-            <div className="shrink-0 mr-auto pr-3 min-[1100px]:ml-auto">
+            <div className="shrink-0 mr-auto pr-3 min-[1100px]:ml-auto max-sm:pr-0">
               <CollectionGrid buttons={colButtons} value={sourceFilter} onChange={setSourceFilter} />
             </div>
           )}
@@ -1713,7 +1815,7 @@ export default function App() {
           >
             <Star size={14} />
           </button>
-          <span className="w-px h-6 bg-surface shrink-0 mx-2" aria-hidden="true" />
+          <span className="w-px h-6 bg-surface shrink-0 mx-2 max-sm:mx-0" aria-hidden="true" />
           <div className="inline-flex gap-1">
             <ToolbarIconButton
               tone="digital"
@@ -1744,7 +1846,7 @@ export default function App() {
       {/* Main — Collection · Playlist · Stage (art-or-video + Spectrum),
           or the flat sortable table view. */}
       {view === "table" ? (
-        <div className="flex-1 min-h-0 p-4">
+        <div className="flex-1 min-h-0 p-4 max-sm:p-2">
           <TableView
             reloadKey={libVersion}
             albumIds={shownAlbumIds}
@@ -1755,7 +1857,7 @@ export default function App() {
         </div>
       ) : (
       <div
-        className="relative flex-1 min-h-0 grid gap-4 p-4"
+        className="relative flex-1 min-h-0 grid gap-4 p-4 max-sm:p-2"
         style={{ gridTemplateColumns: mainCols }}
       >
         {/* Home — the whole library as covers, newest year first. Closed, it
@@ -2123,6 +2225,18 @@ export default function App() {
             setStarsOpen(false);
             setListeningOpen(true);
           }}
+        />
+      )}
+      {phoneLists && (
+        <PhonePlaylists
+          saving={phoneLists === "save"}
+          current={playlistFile && playlistName(playlistFile)}
+          onOpen={(path) => {
+            setPhoneLists(null);
+            void openPlaylistFile(path);
+          }}
+          onSave={savePhonePlaylist}
+          onClose={() => setPhoneLists(null)}
         />
       )}
       {listeningOpen && (

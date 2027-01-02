@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::merge::{compare, empty_ndj, merge_ndj, same_ndj, timed, Step, Version, Why, PAST};
 use crate::owned::normalize_field;
 use crate::relink::{self, Entry};
-use crate::{decode_text, map_track_row, stars, write_ndj, TrackRow, LYRICS_MAX_BYTES, TRACK_COLUMNS};
+use crate::{decode_text, map_track_row, ndj_file, stars, write_ndj, TrackRow, LYRICS_MAX_BYTES, TRACK_COLUMNS};
 
 pub const SCHEMA: &str = "
 -- Every text of a tracklist or playlist that was saved or loaded, by version.
@@ -266,7 +266,7 @@ fn mix_name(e: &Entry) -> String {
 }
 
 fn read_ndj(track: &Path) -> Result<Option<String>, String> {
-    let side = track.with_extension("ndj");
+    let side = ndj_file(track);
     match fs::metadata(&side) {
         Ok(m) if m.is_file() && m.len() <= LYRICS_MAX_BYTES => {}
         _ => return Ok(None),
@@ -420,6 +420,28 @@ fn free(dir: &Path, name: &str, ext: &str) -> PathBuf {
 
 fn put_aside(places: &Places, name: &str, ext: &str, text: &str) -> Result<(), String> {
     write_whole(&free(&places.replaced, &format!("{} {}", safe_name(name), now()), ext), text)
+}
+
+/// The playlists kept in nplay's own folder, as a phone does.
+pub fn own_playlists(dir: &Path) -> Vec<String> {
+    let Ok(files) = fs::read_dir(dir) else { return Vec::new() };
+    let mut out: Vec<String> = files
+        .flatten()
+        .map(|f| f.path().to_string_lossy().into_owned())
+        .filter(|p| p.to_lowercase().ends_with(".xspf"))
+        .collect();
+    out.sort_by_key(|p| p.to_lowercase());
+    out
+}
+
+/// Save one there by name. Names differing by case alone are one playlist, as
+/// they are to a load.
+pub fn keep_playlist(dir: &Path, name: &str, text: &str) -> Result<String, String> {
+    let name = safe_name(name);
+    let same = own_playlists(dir).into_iter().find(|p| playlist_name(p).to_lowercase() == name.to_lowercase());
+    let path = same.map(PathBuf::from).unwrap_or_else(|| dir.join(format!("{name}.xspf")));
+    write_whole(&path, text)?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 // --- Save --------------------------------------------------------------------

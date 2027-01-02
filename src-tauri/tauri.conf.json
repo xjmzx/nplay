@@ -44,6 +44,7 @@
       "deb": {
         "depends": ["gstreamer1.0-libav", "ffmpeg"]
       }
-    }
+    },
+    "android": { "minSdkVersion": 29 }
   }
 }

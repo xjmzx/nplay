@@ -3,10 +3,13 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { ArrowLeftRight, Plus, X } from "lucide-react";
 import { cn } from "../lib/cn";
 import {
+  PHONE,
   deviceName,
   loadListening,
   readTextFile,
+  readable,
   saveListening,
+  writeTo,
   type ChosenPlaylist,
   type ListeningItem,
   type ListeningOutcome,
@@ -30,6 +33,12 @@ function storedPaths(): string[] {
   } catch {
     return [];
   }
+}
+
+/** Choose a playlist to travel, as saving one on a phone does. */
+export function takeAlong(path: string) {
+  const paths = storedPaths();
+  if (!paths.includes(path)) localStorage.setItem(CHOSEN_KEY, JSON.stringify([...paths, path]));
 }
 
 /** The chosen playlists as they are now, and the ones that can't be read. */
@@ -98,9 +107,11 @@ function Items({
   choices?: Record<string, string>;
   onChoose?: (key: string, pick: string) => void;
 }) {
-  const shown = items.filter((i) => !quiet(i));
+  // A phone holds few of the mixes, so the others are only counted.
+  const away = PHONE ? items.filter((i) => i.what === "waiting").length : 0;
+  const shown = items.filter((i) => !quiet(i) && !(away && i.what === "waiting"));
   if (!items.length) return null;
-  const rest = items.length - shown.length;
+  const rest = items.length - shown.length - away;
   return (
     <section className="mt-3">
       <h3 className="text-xs font-semibold text-fg/70">{title}</h3>
@@ -134,6 +145,9 @@ function Items({
             )}
           </li>
         ))}
+        {away > 0 && (
+          <li className="py-1.5 text-xs text-fg/60">{count(away, "list")} for mixes that aren't on this phone, kept until they are</li>
+        )}
         {rest > 0 && <li className="py-1.5 text-xs text-fg/60">{rest} with nothing new</li>}
       </ul>
     </section>
@@ -212,30 +226,37 @@ export function Listening({
     run(async () => {
       const lists = await read();
       const dest = await save({
-        defaultPath: localStorage.getItem(SAVED_KEY) ?? `nplay-listening-${await deviceName()}.json`,
+        defaultPath: PHONE
+          ? "nplay-listening-phone.json"
+          : (localStorage.getItem(SAVED_KEY) ?? `nplay-listening-${await deviceName()}.json`),
         filters: [{ name: "My listening", extensions: ["json"] }],
       });
       if (!dest) return;
-      const s = await saveListening(dest, lists);
-      localStorage.setItem(SAVED_KEY, dest);
+      let s = { stars: 0, starsLeft: 0, tracklists: 0, playlists: 0 };
+      const name = await writeTo(dest, async (path) => {
+        s = await saveListening(path, lists);
+      });
+      if (!PHONE) localStorage.setItem(SAVED_KEY, dest);
       const left = s.starsLeft
         ? ` ${count(s.starsLeft, "star")} on unknown tracks stayed here: there is no name to send.`
         : "";
       setDone(
-        `Saved ${count(s.stars, "star")}, ${count(s.tracklists, "tracklist")} and ${count(s.playlists, "playlist")} to ${fileName(dest)}.${left}`,
+        `Saved ${count(s.stars, "star")}, ${count(s.tracklists, "tracklist")} and ${count(s.playlists, "playlist")} to ${name}.${left}`,
       );
     });
 
   const pick = () =>
     run(async () => {
-      const path = await open({
+      const picked = await open({
         multiple: false,
-        defaultPath: localStorage.getItem(LOADED_KEY) ?? localStorage.getItem(SAVED_KEY) ?? undefined,
-        filters: [{ name: "My listening", extensions: ["json"] }],
+        defaultPath: (!PHONE && (localStorage.getItem(LOADED_KEY) ?? localStorage.getItem(SAVED_KEY))) || undefined,
+        // Android goes by a file's type, and may not know this one's.
+        filters: PHONE ? undefined : [{ name: "My listening", extensions: ["json"] }],
       });
-      if (!path) return;
+      if (!picked) return;
+      const path = await readable(picked);
       const outcome = await loadListening(path, await read(), {}, true);
-      localStorage.setItem(LOADED_KEY, path);
+      if (!PHONE) localStorage.setItem(LOADED_KEY, path);
       setChoices({});
       setPreview({ path, outcome });
     });
@@ -318,7 +339,9 @@ export function Listening({
                 changed there. Nothing is deleted here because the file lacks it.
               </p>
               <h3 className="mt-4 text-xs font-semibold text-fg/70">Playlists to include</h3>
-              {paths.length === 0 && <p className="py-1.5 text-xs text-fg/60">None chosen.</p>}
+              {paths.length === 0 && (
+                <p className="py-1.5 text-xs text-fg/60">{PHONE ? "None yet. One you save on this phone is added here." : "None chosen."}</p>
+              )}
               <ul className="divide-y divide-surface/60">
                 {paths.map((p) => (
                   <li key={p} className="flex items-center gap-2 py-1.5">
@@ -338,9 +361,11 @@ export function Listening({
                   </li>
                 ))}
               </ul>
-              <button onClick={() => void choose()} disabled={working} className={cn(BTN, "mt-2 inline-flex items-center gap-1")}>
-                <Plus size={12} /> Choose playlists
-              </button>
+              {!PHONE && (
+                <button onClick={() => void choose()} disabled={working} className={cn(BTN, "mt-2 inline-flex items-center gap-1")}>
+                  <Plus size={12} /> Choose playlists
+                </button>
+              )}
             </>
           )}
           {busy && <p className="mt-3 text-xs text-warn">{busy}</p>}

@@ -43,7 +43,10 @@ const COLUMNS: Column[] = [
 ];
 
 const GRID =
-  "grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)_2.5rem_minmax(0,1.4fr)_3.5rem_4rem_3.5rem_2rem]";
+  "grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)_2.5rem_minmax(0,1.4fr)_3.5rem_4rem_3.5rem_2rem] max-sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.4fr)_3rem] max-sm:gap-2";
+/** A phone has room for the artist, the album, the title and the time. */
+const onPhone = (key: SortKey) =>
+  !["artist", "album", "title", "duration"].includes(key) && "max-sm:hidden";
 
 // Row virtualization: only the visible slice (+ overscan) is in the DOM, so
 // the full library scrolls smoothly with no row cap. ROW_H must match the
@@ -181,7 +184,7 @@ export function TableView({
 
   return (
     <div className="rounded-xl bg-panel border border-surface/60 shadow-md flex flex-col min-h-0 h-full overflow-hidden">
-      <div className="flex items-center gap-3 px-4 py-1.5 shrink-0 border-b border-surface/60 text-xs">
+      <div className="flex items-center gap-3 px-4 py-1.5 shrink-0 border-b border-surface/60 text-xs max-sm:flex-wrap max-sm:gap-y-1.5">
         <span className="text-muted shrink-0">
           {loading
             ? "loading…"
@@ -220,8 +223,8 @@ export function TableView({
           {added !== null ? <Check size={12} /> : <ListPlus size={12} />}
           {added !== null ? `Added ${added.toLocaleString()}` : "Add all to playlist"}
         </button>
-        <span className="text-muted/60 shrink-0">double-click a row to play</span>
-        <div className="relative ml-auto w-56">
+        <span className="text-muted/60 shrink-0 max-sm:hidden">double-click a row to play</span>
+        <div className="relative ml-auto w-56 max-sm:w-full">
           <Search
             size={12}
             className="absolute left-2 top-1/2 -translate-y-1/2 text-muted pointer-events-none"
@@ -253,6 +256,7 @@ export function TableView({
             className={cn(
               "inline-flex items-center gap-1 min-w-0 hover:text-fg transition-colors",
               c.numeric || c.key === "playable" ? "justify-end" : "justify-start",
+              onPhone(c.key),
             )}
             title={`Sort by ${c.label}`}
           >
@@ -303,7 +307,7 @@ export function TableView({
                       <span
                         key={c.key}
                         className={cn(
-                          "w-2 h-2 rounded-full justify-self-end shrink-0",
+                          "w-2 h-2 rounded-full justify-self-end shrink-0 max-sm:hidden",
                           unplayable ? "bg-auburn" : "bg-ok/70",
                         )}
                         title={unplayable ? "can't be decoded" : "playable"}
@@ -331,6 +335,7 @@ export function TableView({
                       key={c.key}
                       className={cn(
                         "truncate text-fg/85",
+                        onPhone(c.key),
                         c.numeric && "text-right tabular-nums",
                         empty && c.key !== "sampleRate" && "text-muted/40",
                       )}
