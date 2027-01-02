@@ -13,6 +13,8 @@ mod carry;
 mod copies;
 mod file_decoder;
 mod listening;
+#[cfg(any(test, target_os = "ios"))]
+mod moved;
 mod merge;
 mod owned;
 mod phone;
@@ -65,10 +67,27 @@ const COVER_NEG: &[&str] = &[
     "back", "tray", "inlay", "inside", "booklet", "spine", "label", "obi", "disc",
 ];
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(mobile))]
 const DEFAULT_MUSIC_ROOT: &str = "/data/music";
 #[cfg(target_os = "android")]
 const DEFAULT_MUSIC_ROOT: &str = "/storage/emulated/0/Music";
+
+/// The folder iOS gives nplay. All it may use is in there, and its path can
+/// change with an update (moved.rs).
+#[cfg(target_os = "ios")]
+fn ios_folder() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+}
+
+/// Where the suite's own folders are: the home folder, and on a phone a folder of
+/// nplay's. (On Android HOME is set to that at the start. On iOS the system's
+/// own folders are found by HOME, so it is left alone.)
+fn home() -> Result<PathBuf, String> {
+    #[cfg(target_os = "ios")]
+    return Ok(ios_folder().join("Library/Application Support/uk.fizx.nplay"));
+    #[cfg(not(target_os = "ios"))]
+    std::env::var("HOME").map(PathBuf::from).map_err(|e| format!("HOME: {e}"))
+}
 
 fn has_ext(p: &Path, set: &[&str]) -> bool {
     p.extension()
@@ -133,8 +152,7 @@ fn suite_shared_dir() -> Result<PathBuf, String> {
     }
     #[cfg(not(windows))]
     {
-        let home = std::env::var("HOME").map_err(|e| format!("HOME: {e}"))?;
-        Ok(PathBuf::from(home).join(".local/share/ndisc-suite"))
+        Ok(home()?.join(".local/share/ndisc-suite"))
     }
 }
 
@@ -334,8 +352,7 @@ fn suite_config_dir() -> Result<PathBuf, String> {
     }
     #[cfg(not(windows))]
     {
-        let home = std::env::var("HOME").map_err(|e| format!("HOME: {e}"))?;
-        Ok(PathBuf::from(home).join(".config/ndisc-suite"))
+        Ok(home()?.join(".config/ndisc-suite"))
     }
 }
 
@@ -451,7 +468,7 @@ fn main_source_name(app: &AppHandle) -> String {
 fn library_sources_for(app: &AppHandle) -> Vec<LibrarySource> {
     #[allow(unused_mut)]
     let mut all = library_sources_from(&read_music_root(app), &load_suite_roots());
-    #[cfg(target_os = "android")]
+    #[cfg(mobile)]
     all.extend(synced_source(&all));
     all
 }
@@ -460,9 +477,13 @@ fn library_sources_for(app: &AppHandle) -> Vec<LibrarySource> {
 pub const SYNCED: &str = "From the computer";
 
 /// Made if it isn't there, so that "no music in it" can be told from "gone".
-#[cfg(target_os = "android")]
+#[cfg(mobile)]
 fn synced_source(others: &[LibrarySource]) -> Option<LibrarySource> {
-    let dir = fs::canonicalize("/sdcard").ok()?.join(store::MUSIC);
+    #[cfg(target_os = "android")]
+    let storage = fs::canonicalize("/sdcard").ok()?;
+    #[cfg(target_os = "ios")]
+    let storage = home().ok()?;
+    let dir = storage.join(store::MUSIC);
     fs::create_dir_all(&dir).ok()?;
     // Somebody may have picked a folder that holds it.
     let held = others.iter().any(|s| dir.starts_with(&s.path));
@@ -822,7 +843,7 @@ async fn save_discography(app: AppHandle, path: String) -> Result<carry::Counts,
 /// computer ndisc writes it, and this would replace ndisc's own.
 #[tauri::command]
 async fn load_discography(app: AppHandle, path: String) -> Result<carry::Counts, String> {
-    if !cfg!(target_os = "android") {
+    if !cfg!(mobile) {
         return Err("on a computer the discography comes from ndisc".into());
     }
     let small = small_covers_dir(&app)?;
@@ -872,6 +893,13 @@ struct Config {
     music_root: String,
 }
 
+#[cfg(target_os = "ios")]
+fn read_music_root(_app: &AppHandle) -> String {
+    // What Files and the Finder show as nplay's. iOS lets it read no other.
+    ios_folder().join("Documents").to_string_lossy().into_owned()
+}
+
+#[cfg(not(target_os = "ios"))]
 fn read_music_root(app: &AppHandle) -> String {
     config_path(app)
         .ok()
@@ -2662,7 +2690,7 @@ fn wifi_forget(app: AppHandle, key: String) -> Result<(), String> {
 /// `dir` is nplay's folder on this phone, `name` what the phone is called.
 #[tauri::command(async)]
 fn wifi_wait(app: AppHandle, dir: String, name: String) -> Result<wifi::Waiting, String> {
-    if !cfg!(target_os = "android") {
+    if !cfg!(mobile) {
         return Err("only on a phone".into());
     }
     let mut w = WAITING.lock().map_err(|e| e.to_string())?;
@@ -2695,7 +2723,7 @@ async fn share_leave(app: AppHandle, dir: String, playlists: Vec<listening::Chos
 #[tauri::command]
 async fn share_take(app: AppHandle, dir: String, playlists: Vec<listening::Chosen>) -> Result<Option<share::Taken>, String> {
     // On a computer this would replace ndisc's own files.
-    if !cfg!(target_os = "android") {
+    if !cfg!(mobile) {
         return Err("only on a phone".into());
     }
     let (places, small) = (listening_places(&app)?, small_covers_dir(&app)?);
@@ -2806,7 +2834,12 @@ async fn sound_shape(app: AppHandle, path: String) -> Result<shape::Shape, Strin
 /// Where a track's tracklist is kept: beside it. Android lets an app put nothing
 /// but media there, so on a phone it is in nplay's own folder, under the same path.
 fn ndj_file(track: &Path) -> PathBuf {
-    let own = if cfg!(target_os = "android") { std::env::var_os("HOME").map(PathBuf::from) } else { None };
+    let own = if cfg!(mobile) { home().ok() } else { None };
+    // By the path inside nplay's folder, as the path of that can change.
+    #[cfg(target_os = "ios")]
+    let inside = ios_folder();
+    #[cfg(target_os = "ios")]
+    let track = track.strip_prefix(&inside).unwrap_or(track);
     ndj_file_in(own.map(|h| h.join("tracklists")).as_deref(), track)
 }
 
@@ -2871,8 +2904,8 @@ mod ndj_tests {
 /// Default folder for playlist files — the user's Strawberry playlist dir.
 #[tauri::command]
 fn default_playlist_dir(app: AppHandle) -> Result<String, String> {
-    // Android allows no playlist files in the music folder.
-    if cfg!(target_os = "android") {
+    // A phone keeps them in nplay's own folder.
+    if cfg!(mobile) {
         return Ok(app_data_dir(&app)?.join("playlists").to_string_lossy().into_owned());
     }
     let dir = app
@@ -3647,21 +3680,45 @@ fn spawn_media_server() -> std::io::Result<u16> {
     Ok(port)
 }
 
-/// The window talks to Android's player directly; this only makes it known.
-#[cfg(target_os = "android")]
+#[cfg(target_os = "ios")]
+tauri::ios_plugin_binding!(init_plugin_player);
+
+/// The window talks to the phone's player directly; this only makes it known.
+#[cfg(mobile)]
 fn phone_player<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
-    tauri::plugin::Builder::new("player")
+    let plugin = tauri::plugin::Builder::new("player");
+    #[cfg(target_os = "ios")]
+    let plugin = plugin.js_init_script(moved::for_window(&ios_folder().to_string_lossy()));
+    plugin
         .setup(|_app, api| {
+            #[cfg(target_os = "android")]
             api.register_android_plugin("uk.fizx.nplay", "PlayerPlugin")?;
+            #[cfg(target_os = "ios")]
+            api.register_ios_plugin(init_plugin_player)?;
             Ok(())
         })
         .build()
 }
 
+/// Correct the library if iOS has moved nplay's folder since last time.
+#[cfg(target_os = "ios")]
+fn follow_folder(app: &AppHandle) -> Result<(), String> {
+    let (note, now) = (app_data_dir(app)?.join("folder.txt"), ios_folder().to_string_lossy().into_owned());
+    let was = fs::read_to_string(&note).unwrap_or_default();
+    if was == now {
+        return Ok(());
+    }
+    if !was.is_empty() {
+        let n = moved::follow(&open(app)?, &was, &now).map_err(|e| e.to_string())?;
+        println!("nplay's folder has moved: {n} paths corrected");
+    }
+    fs::write(&note, now).map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
-    #[cfg(target_os = "android")]
+    #[cfg(mobile)]
     let builder = builder.plugin(phone_player());
     builder
         .plugin(tauri_plugin_opener::init())
@@ -3670,6 +3727,8 @@ pub fn run() {
             // Android has no home folder: the suite's files go in the app's own.
             #[cfg(target_os = "android")]
             std::env::set_var("HOME", app_data_dir(app.handle())?);
+            #[cfg(target_os = "ios")]
+            follow_folder(app.handle())?;
 
             // Cache dir for ffmpeg-extracted video audio (disposable).
             let cache = app
@@ -3681,11 +3740,11 @@ pub fn run() {
             let (tx, rx) = std::sync::mpsc::channel::<AudioCmd>();
             let shared = Arc::new(AudioShared::default());
             let spectrum = Arc::new(SpectrumShared::new());
-            // On a phone Android's own player does this (Player.kt): it has to go
-            // on with the screen off.
-            #[cfg(target_os = "android")]
+            // On a phone its own player does this (Player.kt, and on iOS
+            // Player.swift): it has to go on with the screen off.
+            #[cfg(mobile)]
             drop((rx, cache));
-            #[cfg(not(target_os = "android"))]
+            #[cfg(not(mobile))]
             spawn_audio_thread(rx, shared.clone(), spectrum.clone(), cache);
             spawn_spectrum_thread(spectrum.clone());
             app.manage(AudioState {

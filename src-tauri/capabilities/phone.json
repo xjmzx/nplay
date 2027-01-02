@@ -1,9 +1,10 @@
 {
   "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "phone",
-  "description": "Android's own player",
+  "description": "The phone's own player",
   "platforms": [
-    "android"
+    "android",
+    "iOS"
   ],
   "windows": [
     "main"

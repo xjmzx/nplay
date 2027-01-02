@@ -63,6 +63,7 @@ import {
   audioSeek,
   audioSetVolume,
   audioStatus,
+  IOS,
   PHONE,
   loadDiscography,
   readable,
@@ -767,7 +768,7 @@ export default function App() {
   async function carryDiscography() {
     try {
       if (PHONE) {
-        const picked = await open({ multiple: false });
+        const picked = await open({ multiple: false, filters: IOS ? [{ name: "Discography", extensions: ["json"] }] : undefined });
         if (typeof picked !== "string") return;
         setCarrying({ busy: true, text: "Loading…" });
         const n = await loadDiscography(await readable(picked));
@@ -1707,13 +1708,16 @@ export default function App() {
                     <span className="truncate font-mono text-fg/80" title={musicRoot}>
                       {musicRoot.split(/[\\/]/).filter(Boolean).pop() ?? "…"}
                     </span>
-                    <button
-                      type="button"
-                      onClick={chooseRoot}
-                      className="inline-flex items-center gap-1 shrink-0 hover:text-fg transition-colors"
-                    >
-                      <FolderOpen size={11} /> Music folder
-                    </button>
+                    {/* iOS lets nplay read its own folder only. */}
+                    {!IOS && (
+                      <button
+                        type="button"
+                        onClick={chooseRoot}
+                        className="inline-flex items-center gap-1 shrink-0 hover:text-fg transition-colors"
+                      >
+                        <FolderOpen size={11} /> Music folder
+                      </button>
+                    )}
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="min-w-0">{carrying?.text ?? "Discography"}</span>

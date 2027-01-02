@@ -16,6 +16,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+# What tauri-build uses itself, here to link the Swift in ios/.
+tauri-utils = { version = "2", features = ["build-2"] }
 
 [dependencies]
 unicode-normalization = "0.1"

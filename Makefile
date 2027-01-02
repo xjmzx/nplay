@@ -67,6 +67,13 @@ icons:
 	convert app-icon-linux.png -define icon:auto-resize=256,64,48,32,24,16 src-tauri/icons/icon.ico
 	@echo "  windows icon -> src-tauri/icons/icon.ico"
 	rm -f app-icon-linux.svg app-icon-linux.png
+	@# iOS rounds the corners itself and wants the art edge to edge, no alpha.
+	@for p in src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/*.png; do \
+		s=$$(identify -format '%w' "$$p"); \
+		sed -e 's/viewBox="0 0 1024 1024"/viewBox="100 100 824 824"/' -e 's/ rx="185"//' icon.svg \
+			| rsvg-convert -w $$s -h $$s \
+			| convert - -background '#2F0056' -alpha remove -alpha off PNG24:"$$p"; \
+	done
 
 build: $(TAURI_BIN)
 

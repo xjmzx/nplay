@@ -111,6 +111,9 @@ impl Store for Folder {
 
     fn list(&self, dir: &str) -> Result<BTreeMap<String, u64>, String> {
         let top = self.at(dir)?;
+        // On an iPhone that is what Files and the Finder show as nplay's.
+        #[cfg(target_os = "ios")]
+        let top = if dir == HAND { crate::ios_folder().join("Documents") } else { top };
         Ok(walkdir::WalkDir::new(&top)
             .into_iter()
             .flatten()
@@ -186,14 +189,14 @@ impl Store for Folder {
     }
 
     /// `df`, because the desktop's folder for a cable tells nothing else.
-    #[cfg(not(any(target_os = "android", target_os = "macos")))]
+    #[cfg(not(any(target_os = "android", target_os = "macos", target_os = "ios")))]
     fn free(&self) -> Option<u64> {
         let out = std::process::Command::new("df").args(["-B1", "--output=avail"]).arg(&self.0).output().ok()?;
         String::from_utf8_lossy(&out.stdout).lines().nth(1)?.trim().parse().ok()
     }
 
-    /// macOS's own `df` doesn't know those options.
-    #[cfg(target_os = "macos")]
+    /// macOS's own `df` doesn't know those options, and iOS runs no other program.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     fn free(&self) -> Option<u64> {
         use std::os::unix::ffi::OsStrExt;
         let path = std::ffi::CString::new(self.0.as_os_str().as_bytes()).ok()?;

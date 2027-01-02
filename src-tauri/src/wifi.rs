@@ -427,15 +427,20 @@ impl Listener {
         });
         let d = desk.clone();
         std::thread::spawn(move || {
-            let mut n = 0;
+            let (mut n, mut door) = (0, Some(door));
             while !d.over.load(Ordering::Relaxed) {
-                match door.accept() {
-                    Ok((s, _)) => {
+                match door.as_ref().map(|l| l.accept()) {
+                    Some(Ok((s, _))) => {
                         n += 1;
                         d.clone().welcome(n, s);
+                        continue;
                     }
-                    Err(_) => std::thread::sleep(Duration::from_millis(150)),
+                    // iOS takes it away from an app that slept: open another.
+                    Some(Err(e)) if cfg!(target_os = "ios") && e.kind() != io::ErrorKind::WouldBlock => door = None,
+                    Some(Err(_)) => {}
+                    None => door = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).ok().filter(|l| l.set_nonblocking(true).is_ok()),
                 }
+                std::thread::sleep(Duration::from_millis(150));
             }
         });
         Ok(Listener { desk, port })
@@ -796,13 +801,28 @@ pub fn pair(keys: &Keys, code: &str, address: Option<&str>, name: &str) -> Resul
         None => look_around(PORT),
     };
     if places.is_empty() {
-        return Err("No phone found. Open Sync in nplay there, on the same Wi-Fi.".into());
+        let asked = if cfg!(target_os = "macos") {
+            " If your Mac asks whether nplay may find devices on your network, allow it and pair again."
+        } else {
+            ""
+        };
+        return Err(format!("No phone found. Open Sync in nplay there, on the same Wi-Fi.{asked}"));
     }
     let psk = secret(&code);
-    places
-        .iter()
-        .find_map(|at| Remote::pair(keys, &psk, name, *at, Duration::from_secs(3)).ok())
-        .ok_or_else(|| "The phone didn't take that code. Type the one it shows now.".into())
+    let mut why = None;
+    for at in &places {
+        match Remote::pair(keys, &psk, name, *at, Duration::from_secs(3)) {
+            Ok(r) => return Ok(r),
+            Err(e) => why = Some(e),
+        }
+    }
+    // A phone hangs up on a wrong code. Anything else never got that far: macOS
+    // may be keeping nplay off the network.
+    use io::ErrorKind::{ConnectionReset, InvalidData, UnexpectedEof};
+    match why.filter(|e| cfg!(target_os = "macos") && !matches!(e.kind(), ConnectionReset | InvalidData | UnexpectedEof)) {
+        Some(e) => Err(format!("Couldn't talk to the phone: {e}.")),
+        None => Err("The phone didn't take that code. Type the one it shows now.".into()),
+    }
 }
 
 #[cfg(test)]

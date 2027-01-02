@@ -476,8 +476,11 @@ export interface AudioStatus {
   row?: number;
 }
 
-/** On a phone Android's own player plays (Player.kt), and goes on by itself. */
-export const PHONE = /Android/.test(navigator.userAgent);
+/** Set before the window opens (moved.rs): an iPad calls itself a Mac. */
+export const IOS = "nplayOnIos" in window;
+
+/** On a phone its own player plays (Player.kt), and goes on by itself. */
+export const PHONE = IOS || /Android/.test(navigator.userAgent);
 
 const player = <T>(what: string, args?: Record<string, unknown>) => invoke<T>(`plugin:player|${what}`, args);
 
@@ -522,6 +525,13 @@ export async function writeTo(dest: string, write: (path: string) => Promise<voi
   const { path } = await player<{ path: string }>("outgoing");
   await write(path);
   return (await player<{ name: string }>("deliver", { uri: dest })).name;
+}
+
+/** The same on iOS, which takes a finished file and asks where to put it. Null if
+ *  the person left without saving. */
+export async function writeThenPlace(name: string, write: (path: string) => Promise<void>): Promise<string | null> {
+  await write((await player<{ path: string }>("outgoing", { name })).path);
+  return (await player<{ name: string | null }>("deliver")).name;
 }
 
 /** Whether a phone on a cable can be reached: Linux opens one as a folder.

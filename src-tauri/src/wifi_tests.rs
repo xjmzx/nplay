@@ -228,3 +228,53 @@ fn a_real_phone() {
     assert_eq!((r.list(HAND).unwrap().len(), r.list(MUSIC).unwrap().len()), (hand, own));
     let _ = fs::remove_dir_all(&top);
 }
+
+/// What Sync does, with a phone whose Sync window is open and a copy of this
+/// computer's library (NPLAY_TEST_DB). It pairs the first time, with NPLAY_CODE
+/// and, if it isn't found, NPLAY_ADDRESS. NPLAY_KEYS is where that is kept.
+/// NPLAY_ROOT is the main music folder, NPLAY_ADD and NPLAY_REMOVE an album's folder here and on the phone.
+/// The phone's own changes are only shown.
+#[test]
+#[ignore]
+fn a_real_sync() {
+    use crate::{phone, share};
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let top = std::env::temp_dir().join(format!("nplay-sync-real-{}", std::process::id()));
+    fs::create_dir_all(&top).unwrap();
+    let keys = Keys::open(var("NPLAY_KEYS").unwrap().into()).unwrap();
+    let clock = std::time::Instant::now();
+    let r = match var("NPLAY_CODE") {
+        Some(c) => pair(&keys, &c, var("NPLAY_ADDRESS").as_deref(), "test").unwrap(),
+        None => reach(&keys, true).unwrap(),
+    };
+    println!("{} in {:?}, {:?} bytes free", r.peer.name, clock.elapsed(), r.free());
+
+    let db = rusqlite::Connection::open(var("NPLAY_TEST_DB").unwrap()).unwrap();
+    let sources = crate::library_sources_from(&var("NPLAY_ROOT").unwrap(), &crate::load_suite_roots());
+    let choice = || {
+        let ask = crate::PhoneAsk {
+            add: var("NPLAY_ADD").into_iter().collect(),
+            remove: var("NPLAY_REMOVE").into_iter().collect(),
+            follows: vec![],
+        };
+        crate::phone_choice(&db, &sources, ask).unwrap()
+    };
+    let p = phone::Phone::read(&r).unwrap();
+    println!("{:#?}", p.look(&choice()));
+    let clock = std::time::Instant::now();
+    let done = phone::sync(&r, p, r.free(), &choice(), &mut |_, _| true).unwrap();
+    println!("{done:?} in {:?}", clock.elapsed());
+    if done.added + done.removed > 0 {
+        share::ask_for_scan(&r).unwrap();
+    }
+
+    let shared = crate::suite_shared_dir().unwrap();
+    let places = crate::listening::Places { replaced: top.clone(), playlists: top.clone() };
+    let l = share::look(&db, &r, &shared, &top.join("phone.json"), &places, &[]).unwrap();
+    println!("discography {}, to send {}, error {:?}", l.discography, l.send, l.error);
+    println!("stars {:?}", l.listening.map(|o| o.stars));
+    if var("NPLAY_SEND").is_some() {
+        println!("sent: {}", share::send(&db, &r, &shared, &[]).unwrap());
+    }
+    let _ = fs::remove_dir_all(&top);
+}

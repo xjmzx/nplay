@@ -289,6 +289,9 @@ fn on_a_copied_library() {
     let t = std::time::Instant::now();
     let (raw, saved) = save(&c, &[], None).unwrap();
     println!("{saved:?}, {} KB in {:?}", raw.len() / 1024, t.elapsed());
+    if let Ok(out) = std::env::var("NPLAY_TEST_OUT") {
+        fs::write(out, &raw).unwrap();
+    }
     for p in ["/data/", "/home/", ".mp3", ".flac"] {
         assert!(!raw.contains(p), "a path travelled: {p}");
     }

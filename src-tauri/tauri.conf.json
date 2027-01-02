@@ -45,6 +45,8 @@
         "depends": ["gstreamer1.0-libav", "ffmpeg"]
       }
     },
-    "android": { "minSdkVersion": 29 }
+    "macOS": { "infoPlist": "Info.macos.plist", "signingIdentity": "-" },
+    "android": { "minSdkVersion": 29 },
+    "iOS": { "minimumSystemVersion": "17.0" }
   }
 }

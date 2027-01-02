@@ -3,12 +3,14 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { ArrowLeftRight, Plus, X } from "lucide-react";
 import { cn } from "../lib/cn";
 import {
+  IOS,
   PHONE,
   deviceName,
   loadListening,
   readable,
   saveListening,
   writeTo,
+  writeThenPlace,
   type ListeningItem,
   type ListeningOutcome,
 } from "../lib/tauri";
@@ -192,18 +194,20 @@ export function Listening({
   const doSave = () =>
     run(async () => {
       const lists = await read();
-      const dest = await save({
+      let s = { stars: 0, starsLeft: 0, tracklists: 0, playlists: 0 };
+      const write = async (path: string) => {
+        s = await saveListening(path, lists);
+      };
+      const ofPhone = "nplay-listening-phone.json";
+      const dest = IOS ? null : await save({
         defaultPath: PHONE
-          ? "nplay-listening-phone.json"
+          ? ofPhone
           : (localStorage.getItem(SAVED_KEY) ?? `nplay-listening-${await deviceName()}.json`),
         filters: [{ name: "My listening", extensions: ["json"] }],
       });
-      if (!dest) return;
-      let s = { stars: 0, starsLeft: 0, tracklists: 0, playlists: 0 };
-      const name = await writeTo(dest, async (path) => {
-        s = await saveListening(path, lists);
-      });
-      if (!PHONE) localStorage.setItem(SAVED_KEY, dest);
+      const name = IOS ? await writeThenPlace(ofPhone, write) : dest && (await writeTo(dest, write));
+      if (!name) return;
+      if (!PHONE && dest) localStorage.setItem(SAVED_KEY, dest);
       const left = s.starsLeft
         ? ` ${count(s.starsLeft, "star")} on unknown tracks stayed here: there is no name to send.`
         : "";
@@ -218,7 +222,7 @@ export function Listening({
         multiple: false,
         defaultPath: (!PHONE && (localStorage.getItem(LOADED_KEY) ?? localStorage.getItem(SAVED_KEY))) || undefined,
         // Android goes by a file's type, and may not know this one's.
-        filters: PHONE ? undefined : [{ name: "My listening", extensions: ["json"] }],
+        filters: PHONE && !IOS ? undefined : [{ name: "My listening", extensions: ["json"] }],
       });
       if (!picked) return;
       const path = await readable(picked);
